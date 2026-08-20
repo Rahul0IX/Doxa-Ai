@@ -1,28 +1,72 @@
 """
-Thin data-access layer over Postgres (Supabase). One connection per call —
-serverless functions are short-lived, so we don't try to pool across
-invocations.
+Thin data-access layer over Postgres (Supabase).
+
+Uses a ThreadedConnectionPool so connections are reused across requests
+instead of opened/closed on every call (fixes connection exhaustion on
+Supabase's free tier which caps at 25 concurrent connections).
 """
 import os
 import json
 import psycopg2
 import psycopg2.extras
+import psycopg2.pool
 from pgvector.psycopg2 import register_vector
+
+# ---------------------------------------------------------------------------
+# Connection pool — created lazily on first use.
+# min=1 keeps one warm connection; max=5 stays well under Supabase free tier.
+# ---------------------------------------------------------------------------
+_pool: psycopg2.pool.ThreadedConnectionPool | None = None
+
+
+def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
+    global _pool
+    if _pool is None:
+        dsn = os.environ.get("SUPABASE_DB_URL")
+        if not dsn:
+            raise RuntimeError("SUPABASE_DB_URL environment variable is not set")
+        _pool = psycopg2.pool.ThreadedConnectionPool(minconn=1, maxconn=5, dsn=dsn)
+    return _pool
 
 
 def get_conn():
-    dsn = os.environ.get("SUPABASE_DB_URL")
-    if not dsn:
-        raise RuntimeError("SUPABASE_DB_URL environment variable is not set")
-    conn = psycopg2.connect(dsn)
-    psycopg2.extras.register_uuid()
-    # Without this, psycopg2 adapts Python lists to Postgres's "{1,2,3}"
-    # array syntax, which pgvector's "vector" column type rejects (it wants
-    # "[1,2,3]"). register_vector fixes the adapter so embeddings insert
-    # and query correctly.
+    """Borrow a connection from the pool. Always return it with put_conn()."""
+    pool = _get_pool()
+    conn = pool.getconn()
+    psycopg2.extras.register_uuid(conn)
+    # register_vector fixes the adapter so Python lists serialize to the
+    # "[1,2,3]" format that pgvector expects, not Postgres array "{1,2,3}".
     register_vector(conn)
     return conn
 
+
+def put_conn(conn):
+    """Return a connection to the pool (or discard it on error)."""
+    try:
+        _get_pool().putconn(conn)
+    except Exception:
+        pass
+
+
+def _rows_to_dicts(rows):
+    """Convert RealDictRow / datetime objects to plain JSON-safe dicts."""
+    result = []
+    for row in rows:
+        d = {}
+        for k, v in row.items():
+            if hasattr(v, "isoformat"):          # datetime, date, time
+                d[k] = v.isoformat()
+            elif hasattr(v, "__class__") and v.__class__.__name__ == "UUID":
+                d[k] = str(v)
+            else:
+                d[k] = v
+        result.append(d)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Sessions
+# ---------------------------------------------------------------------------
 
 def create_session(title="New Chat"):
     conn = get_conn()
@@ -35,9 +79,9 @@ def create_session(title="New Chat"):
             )
             row = cur.fetchone()
             conn.commit()
-            return row
+            return _rows_to_dicts([row])[0]
     finally:
-        conn.close()
+        put_conn(conn)
 
 
 def list_sessions():
@@ -48,9 +92,9 @@ def list_sessions():
                 "select id, title, created_at from sessions "
                 "order by created_at desc"
             )
-            return cur.fetchall()
+            return _rows_to_dicts(cur.fetchall())
     finally:
-        conn.close()
+        put_conn(conn)
 
 
 def rename_session(session_id, title):
@@ -62,7 +106,7 @@ def rename_session(session_id, title):
             )
             conn.commit()
     finally:
-        conn.close()
+        put_conn(conn)
 
 
 def delete_session(session_id):
@@ -72,8 +116,12 @@ def delete_session(session_id):
             cur.execute("delete from sessions where id=%s", (session_id,))
             conn.commit()
     finally:
-        conn.close()
+        put_conn(conn)
 
+
+# ---------------------------------------------------------------------------
+# Messages
+# ---------------------------------------------------------------------------
 
 def get_session_messages(session_id):
     conn = get_conn()
@@ -84,10 +132,38 @@ def get_session_messages(session_id):
                 "where session_id=%s order by created_at asc",
                 (session_id,),
             )
-            return cur.fetchall()
+            rows = _rows_to_dicts(cur.fetchall())
+            # sources is stored as jsonb — psycopg2 already parses it to a
+            # Python object. If it somehow arrives as a string, decode it.
+            for row in rows:
+                if isinstance(row.get("sources"), str):
+                    try:
+                        row["sources"] = json.loads(row["sources"])
+                    except (ValueError, TypeError):
+                        row["sources"] = None
+            return rows
     finally:
-        conn.close()
+        put_conn(conn)
 
+
+def add_message(session_id, role, content, sources=None):
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "insert into messages (session_id, role, content, sources) "
+                "values (%s, %s, %s, %s)",
+                (session_id, role, content,
+                 json.dumps(sources) if sources is not None else None),
+            )
+            conn.commit()
+    finally:
+        put_conn(conn)
+
+
+# ---------------------------------------------------------------------------
+# Documents
+# ---------------------------------------------------------------------------
 
 def get_session_documents(session_id):
     conn = get_conn()
@@ -98,23 +174,9 @@ def get_session_documents(session_id):
                 "where session_id=%s order by created_at asc",
                 (session_id,),
             )
-            return cur.fetchall()
+            return _rows_to_dicts(cur.fetchall())
     finally:
-        conn.close()
-
-
-def add_message(session_id, role, content, sources=None):
-    conn = get_conn()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "insert into messages (session_id, role, content, sources) "
-                "values (%s, %s, %s, %s)",
-                (session_id, role, content, json.dumps(sources) if sources else None),
-            )
-            conn.commit()
-    finally:
-        conn.close()
+        put_conn(conn)
 
 
 def add_document(session_id, filename, mime_type):
@@ -130,8 +192,12 @@ def add_document(session_id, filename, mime_type):
             conn.commit()
             return row["id"]
     finally:
-        conn.close()
+        put_conn(conn)
 
+
+# ---------------------------------------------------------------------------
+# Chunks
+# ---------------------------------------------------------------------------
 
 def add_chunks(document_id, session_id, rows):
     """rows: list of dicts {content, page_number, embedding}"""
@@ -150,26 +216,38 @@ def add_chunks(document_id, session_id, rows):
             )
             conn.commit()
     finally:
-        conn.close()
-
+        put_conn(conn)
 
 
 def search_chunks(session_id, query_embedding, top_k=6):
+    """
+    Uses a CTE so Postgres computes the cosine distance only once per row
+    instead of twice (once for the SELECT alias, once for ORDER BY).
+    """
     conn = get_conn()
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 """
-                select c.content, c.page_number, d.filename,
-                       1 - (c.embedding <=> %s::vector) as similarity
-                from chunks c
-                join documents d on d.id = c.document_id
-                where c.session_id = %s
-                order by c.embedding <=> %s::vector
+                with ranked as (
+                    select c.content,
+                           c.page_number,
+                           d.filename,
+                           (c.embedding <=> %s::vector) as distance
+                    from chunks c
+                    join documents d on d.id = c.document_id
+                    where c.session_id = %s
+                )
+                select content,
+                       page_number,
+                       filename,
+                       1 - distance as similarity
+                from ranked
+                order by distance
                 limit %s
                 """,
-                (query_embedding, session_id, query_embedding, top_k),
+                (query_embedding, session_id, top_k),
             )
-            return cur.fetchall()
+            return _rows_to_dicts(cur.fetchall())
     finally:
-        conn.close()
+        put_conn(conn)

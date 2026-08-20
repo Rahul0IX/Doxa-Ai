@@ -10,15 +10,22 @@ from embeddings import embed_texts, embed_query
 
 app = Flask(__name__)
 
-
-def get_client():
-    key = os.environ.get("GEMINI_API_KEY")
-    if not key:
-        raise RuntimeError("GEMINI_API_KEY is not set")
-    return genai.Client(api_key=key)
+# ── Gemini client — created once at module level, not per-request ────────────
+# This avoids the overhead of re-instantiating the client on every API call.
+_gemini_client: genai.Client | None = None
 
 
-# ── Sessions ─────────────────────────────────────────────────────────────
+def get_client() -> genai.Client:
+    global _gemini_client
+    if _gemini_client is None:
+        key = os.environ.get("GEMINI_API_KEY")
+        if not key:
+            raise RuntimeError("GEMINI_API_KEY is not set")
+        _gemini_client = genai.Client(api_key=key)
+    return _gemini_client
+
+
+# ── Sessions ──────────────────────────────────────────────────────────────────
 
 @app.route("/api/sessions", methods=["GET"])
 def sessions_list():
@@ -55,7 +62,7 @@ def session_delete(session_id):
     return jsonify({"ok": True})
 
 
-# ── Upload / ingest ──────────────────────────────────────────────────────
+# ── Upload / ingest ───────────────────────────────────────────────────────────
 
 @app.route("/api/upload", methods=["POST"])
 def upload():
@@ -90,7 +97,7 @@ def upload():
         return jsonify({"error": str(e)}), 500
 
 
-# ── Chat (retrieve + generate) ───────────────────────────────────────────
+# ── Chat (retrieve + generate) ────────────────────────────────────────────────
 
 @app.route("/api/chat", methods=["POST"])
 def chat():
@@ -103,6 +110,7 @@ def chat():
     try:
         client = get_client()
 
+        # 1. Retrieve relevant chunks for this query.
         query_vec = embed_query(client, message)
         matches = db.search_chunks(session_id, query_vec, top_k=6)
 
@@ -115,6 +123,10 @@ def chat():
         context_text = "\n\n---\n\n".join(context_blocks) if context_blocks \
             else "(No relevant document content was retrieved for this question.)"
 
+        # 2. Build conversation history from *raw* user/model messages only.
+        #    We deliberately exclude the RAG-augmented prompt that was sent to
+        #    Gemini — passing that back would bloat the context window and leak
+        #    internal prompting details on subsequent turns.
         history_rows = db.get_session_messages(session_id)
         contents = [
             types.Content(
@@ -124,7 +136,8 @@ def chat():
             for row in history_rows
         ]
 
-        prompt = (
+        # 3. Append the augmented prompt as the final user turn.
+        rag_prompt = (
             "You are a careful document analyst. Answer the question using "
             "the retrieved context below. If the context doesn't contain the "
             "answer, say so plainly instead of guessing. Cite which document "
@@ -132,7 +145,9 @@ def chat():
             f"Retrieved context:\n{context_text}\n\n"
             f"Question: {message}"
         )
-        contents.append(types.Content(role="user", parts=[types.Part.from_text(text=prompt)]))
+        contents.append(
+            types.Content(role="user", parts=[types.Part.from_text(text=rag_prompt)])
+        )
 
         response = client.models.generate_content(
             model="gemini-2.5-flash",
@@ -140,6 +155,9 @@ def chat():
         )
         reply = response.text
 
+        # 4. Persist the *raw* user message and the model reply to history.
+        #    Storing the raw message (not the RAG-augmented prompt) keeps the
+        #    history clean for future turns.
         db.add_message(session_id, "user", message)
         db.add_message(session_id, "model", reply, sources=sources)
 
@@ -149,4 +167,4 @@ def chat():
 
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    app.run(debug=True)
