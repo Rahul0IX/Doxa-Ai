@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Doxa AI – Smart Document Search</title>
+    <meta name="description"
+        content="Doxa AI lets you upload documents and ask questions using Gemini-powered intelligence." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
+        rel="stylesheet" />
+    <link rel="stylesheet" href="style.css" />
+</head>
+
+<body>
+    <div class="app">
+
+        <!-- ═══ SIDEBAR ═══════════════════════════════════════════════════════ -->
+        <aside class="sidebar">
+
+            <!-- Logo -->
+            <div class="logo">
+                <div class="logo-icon">✦</div>
+                <span class="logo-text">Doxa AI</span>
+            </div>
+
+            <!-- Nav -->
+            <div class="nav-item active" id="navHome" onclick="goHome()">
+                <span class="nav-icon">🏠</span> Home
+            </div>
+            <div class="nav-item" id="navNewChat" onclick="newChat()">
+                <span class="nav-icon">✏️</span> New chat
+            </div>
+
+            <!-- History -->
+            <div class="section-label">Recent</div>
+            <div class="history-list" id="historyList">
+                <!-- populated by JS -->
+            </div>
+
+            <!-- Profile -->
+            <div class="profile-section">
+                <div class="profile-card">
+                    <div class="avatar" id="profileAvatar">R</div>
+                    <div class="profile-info">
+                        <div class="profile-name" id="profileName">Rahul Kumawat</div>
+                        <div class="profile-sub">Free plan</div>
+                    </div>
+                    <span class="profile-gear">⚙️</span>
+                </div>
+            </div>
+        </aside>
+
+        <!-- ═══ MAIN ══════════════════════════════════════════════════════════ -->
+        <main class="main">
+
+            <!-- Welcome screen -->
+            <div class="welcome-screen" id="welcomeScreen">
+                <h1 class="welcome-title" id="welcomeTitle">Let's jump in, Rahul</h1>
+            </div>
+
+            <!-- Chat screen -->
+            <div class="chat-screen hidden" id="chatScreen">
+                <div class="chat-header" id="chatHeaderBar">
+                    <span>💬</span>
+                    <span id="chatHeaderTitle">Chat</span>
+                    <div id="docPill" style="display:none" class="doc-pill">
+                        📎 <span id="docPillName"></span>
+                    </div>
+                </div>
+                <div class="messages" id="messages"></div>
+            </div>
+
+            <!-- Input bar (always at bottom) -->
+            <div class="input-wrapper">
+                <div class="input-bar">
+                    <!-- attach -->
+                    <button class="attach-btn" title="Attach file" onclick="triggerFileInput()">📎</button>
+                    <input type="file" id="fileInput"
+                        accept=".pdf,.docx,.xlsx,.xlsm,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.gif"
+                        onchange="onFileSelected()" />
+
+                    <div style="flex:1; display:flex; flex-direction:column; gap:6px;">
+                        <!-- file pill -->
+                        <div class="file-pill" id="filePill">
+                            <span id="filePillName"></span>
+                            <span class="remove-file" onclick="clearFile()">✕</span>
+                        </div>
+                        <textarea id="msgInput" class="msg-input" rows="1" placeholder="Ask anything…"
+                            onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
+                    </div>
+
+                    <!-- send -->
+                    <button class="send-btn" id="sendBtn" onclick="sendMessage()" title="Send">➤</button>
+                </div>
+                <div class="input-hint">Doxa AI · Powered by Gemini · Supports PDF, TXT, Images</div>
+            </div>
+
+        </main>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+
+</html>

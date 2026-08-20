@@ -1,0 +1,313 @@
+// ── State ───────────────────────────────────────────────────────────────────
+let activeSessionId = null;   // UUID from server
+let persistedFile   = null;   // {name} for doc pill display
+let fileUploaded    = false;  // has the file been uploaded for this session?
+let sessionsCache   = [];     // [{id, title, created_at}]
+
+// ── Boot ────────────────────────────────────────────────────────────────────
+loadSessions();
+
+// ── Sessions (server) ───────────────────────────────────────────────────────
+async function loadSessions() {
+    try {
+        const res = await fetch('/api/sessions');
+        if (!res.ok) throw new Error('Failed to load sessions');
+        sessionsCache = await res.json();
+    } catch {
+        sessionsCache = [];
+    }
+    renderHistory();
+}
+
+function renderHistory() {
+    const list = document.getElementById('historyList');
+    list.innerHTML = '';
+    if (!sessionsCache.length) {
+        list.innerHTML = '<div style="padding:8px 12px;font-size:0.78rem;color:var(--text-muted);opacity:0.5">No history yet</div>';
+        return;
+    }
+    sessionsCache.forEach(s => {
+        const item = document.createElement('div');
+        item.className = 'history-item' + (s.id === activeSessionId ? ' active' : '');
+        // Escape title to prevent XSS before injecting into innerHTML
+        const safeTitle = escHtml(s.title);
+        item.innerHTML = `<span class="h-icon">💬</span><span title="${safeTitle}">${safeTitle}</span>`;
+        item.onclick = () => loadSession(s.id);
+        list.appendChild(item);
+    });
+}
+
+// ── Navigation ──────────────────────────────────────────────────────────────
+function goHome() {
+    activeSessionId = null;
+    persistedFile   = null;
+    fileUploaded    = false;
+    show('welcomeScreen');
+    hide('chatScreen');
+    setNavActive('navHome');
+    clearFile();
+    renderHistory();
+}
+
+function newChat() {
+    activeSessionId = null;
+    persistedFile   = null;
+    fileUploaded    = false;
+    document.getElementById('messages').innerHTML = '';
+    hide('welcomeScreen');
+    show('chatScreen');
+    document.getElementById('chatHeaderTitle').textContent = 'New Chat';
+    document.getElementById('docPill').style.display = 'none';
+    setNavActive('navNewChat');
+    clearFile();
+    renderHistory();
+    document.getElementById('msgInput').focus();
+}
+
+async function loadSession(id) {
+    try {
+        const res = await fetch(`/api/sessions/${id}`);
+        if (!res.ok) throw new Error('Failed to load session');
+        const data = await res.json();
+
+        activeSessionId = id;
+        persistedFile   = null;
+        fileUploaded    = false;
+
+        document.getElementById('messages').innerHTML = '';
+        (data.messages || []).forEach(m =>
+            appendBubble(m.content, m.role === 'user' ? 'user' : 'ai')
+        );
+
+        // Show doc pill if documents exist for this session
+        const docs = data.documents || [];
+        if (docs.length) {
+            persistedFile = { name: docs[docs.length - 1].filename };
+            fileUploaded  = true;
+            document.getElementById('docPillName').textContent = persistedFile.name;
+            document.getElementById('docPill').style.display = 'flex';
+        } else {
+            document.getElementById('docPill').style.display = 'none';
+        }
+
+        // Update header title from cache
+        const cached = sessionsCache.find(s => s.id === id);
+        document.getElementById('chatHeaderTitle').textContent = cached?.title || 'Chat';
+
+        hide('welcomeScreen');
+        show('chatScreen');
+        setNavActive(null);
+        renderHistory();
+        scrollBottom();
+    } catch (err) {
+        console.error('loadSession error:', err);
+    }
+}
+
+// ── File handling ───────────────────────────────────────────────────────────
+function triggerFileInput() {
+    document.getElementById('fileInput').click();
+}
+
+function onFileSelected() {
+    const fi = document.getElementById('fileInput');
+    const f  = fi.files[0];
+    if (!f) return;
+    document.getElementById('filePillName').textContent = f.name;
+    document.getElementById('filePill').classList.add('show');
+    // New file selected — mark as not yet uploaded
+    fileUploaded = false;
+}
+
+function clearFile() {
+    document.getElementById('fileInput').value = '';
+    document.getElementById('filePill').classList.remove('show');
+    document.getElementById('filePillName').textContent = '';
+}
+
+// ── Send ────────────────────────────────────────────────────────────────────
+async function sendMessage() {
+    const input = document.getElementById('msgInput');
+    const fi    = document.getElementById('fileInput');
+    const text  = input.value.trim();
+    const file  = fi.files[0];
+
+    if (!text && !file) return;
+
+    // Switch to chat view
+    hide('welcomeScreen');
+    show('chatScreen');
+    setNavActive(null);
+
+    // 1. Ensure we have a server-side session
+    if (!activeSessionId) {
+        try {
+            const title = (text || file?.name || 'New Chat').slice(0, 48);
+            const res = await fetch('/api/sessions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title }),
+            });
+            if (!res.ok) throw new Error(await res.text());
+            const session = await res.json();
+            activeSessionId = session.id;
+            document.getElementById('chatHeaderTitle').textContent = session.title;
+            await loadSessions(); // refresh sidebar
+        } catch (err) {
+            appendBubble('❌ Could not create session: ' + err.message, 'ai');
+            return;
+        }
+    }
+
+    // 2. Upload file to server if a new one is staged
+    if (file) {
+        const formData = new FormData();
+        formData.append('session_id', activeSessionId);
+        formData.append('file', file);
+        try {
+            const res = await fetch('/api/upload', { method: 'POST', body: formData });
+            if (!res.ok) {
+                const d = await res.json().catch(() => ({}));
+                throw new Error(d.error || res.statusText);
+            }
+            persistedFile = { name: file.name };
+            fileUploaded  = true;
+            document.getElementById('docPillName').textContent = file.name;
+            document.getElementById('docPill').style.display = 'flex';
+        } catch (err) {
+            appendBubble('❌ Upload failed: ' + err.message, 'ai');
+            return;
+        }
+    }
+
+    // 3. Display user bubble and clear input
+    const displayText = text || `+ ${persistedFile?.name || 'File'}`;
+    appendBubble(displayText, 'user');
+    input.value = '';
+    autoResize(input);
+    clearFile();
+
+    // 4. If no message text (file-only send with no question), stop here
+    if (!text) { scrollBottom(); return; }
+
+    // 5. Send chat request
+    const typingId = appendTyping();
+    scrollBottom();
+    document.getElementById('sendBtn').disabled = true;
+
+    try {
+        const data = await callChat(activeSessionId, text);
+        removeTyping(typingId);
+        appendBubble(data.reply, 'ai');
+    } catch (err) {
+        removeTyping(typingId);
+        appendBubble('❌ ' + err.message, 'ai');
+    }
+
+    document.getElementById('sendBtn').disabled = false;
+    scrollBottom();
+}
+
+// ── API ─────────────────────────────────────────────────────────────────────
+async function callChat(sessionId, message, retryCount = 0) {
+    const MAX_RETRIES = 3;
+    const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId, message }),
+    });
+
+    if (res.status === 429 && retryCount < MAX_RETRIES) {
+        const d    = await res.json().catch(() => ({}));
+        const text = d.error || d.reply || '';
+        // Safe parse: fallback to 30 seconds if no number found in error msg
+        const secs = parseInt((text.match(/(\d+)/) || [])[1], 10) || 30;
+        await countdown(secs + 1);
+        return callChat(sessionId, message, retryCount + 1);
+    }
+
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+}
+
+function countdown(secs) {
+    return new Promise(resolve => {
+        let r  = secs;
+        const iv = setInterval(() => {
+            r--;
+            if (r <= 0) { clearInterval(iv); resolve(); }
+        }, 1000);
+    });
+}
+
+// ── DOM helpers ──────────────────────────────────────────────────────────────
+function appendBubble(text, type) {
+    const msgs    = document.getElementById('messages');
+    const row     = document.createElement('div');
+    row.className = 'msg-row ' + type;
+    const initial = type === 'user'
+        ? (document.getElementById('profileAvatar').textContent || 'U')
+        : '✦';
+    row.innerHTML = `
+        <div class="msg-avatar">${initial}</div>
+        <div class="bubble">${escHtml(text)}</div>`;
+    msgs.appendChild(row);
+    scrollBottom();
+}
+
+let typingCounter = 0;
+function appendTyping() {
+    const id      = 'typing-' + (++typingCounter);
+    const msgs    = document.getElementById('messages');
+    const row     = document.createElement('div');
+    row.className = 'msg-row ai';
+    row.id        = id;
+    row.innerHTML = `
+        <div class="msg-avatar">✦</div>
+        <div class="bubble" style="padding:14px 18px">
+            <span class="typing-dot"></span>
+            <span class="typing-dot"></span>
+            <span class="typing-dot"></span>
+        </div>`;
+    msgs.appendChild(row);
+    return id;
+}
+
+function removeTyping(id) {
+    const el = document.getElementById(id);
+    if (el) el.remove();
+}
+
+function escHtml(str) {
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\n/g, '<br>');
+}
+
+function scrollBottom() {
+    const msgs    = document.getElementById('messages');
+    msgs.scrollTop = msgs.scrollHeight;
+}
+
+function show(id) { document.getElementById(id).classList.remove('hidden'); }
+function hide(id) { document.getElementById(id).classList.add('hidden'); }
+
+function setNavActive(activeId) {
+    ['navHome', 'navNewChat'].forEach(id => {
+        document.getElementById(id).classList.toggle('active', id === activeId);
+    });
+}
+
+function autoResize(el) {
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 150) + 'px';
+}
+
+function handleKey(e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+    }
+}

@@ -1,0 +1,152 @@
+import os
+from flask import Flask, request, jsonify
+from google import genai
+from google.genai import types
+
+import db
+from ingestion import extract_text
+from chunking import chunk_pages
+from embeddings import embed_texts, embed_query
+
+app = Flask(__name__)
+
+
+def get_client():
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        raise RuntimeError("GEMINI_API_KEY is not set")
+    return genai.Client(api_key=key)
+
+
+# ── Sessions ─────────────────────────────────────────────────────────────
+
+@app.route("/api/sessions", methods=["GET"])
+def sessions_list():
+    return jsonify(db.list_sessions())
+
+
+@app.route("/api/sessions", methods=["POST"])
+def sessions_create():
+    body = request.get_json(silent=True) or {}
+    return jsonify(db.create_session(body.get("title", "New Chat")))
+
+
+@app.route("/api/sessions/<session_id>", methods=["GET"])
+def session_detail(session_id):
+    return jsonify({
+        "messages": db.get_session_messages(session_id),
+        "documents": db.get_session_documents(session_id),
+    })
+
+
+@app.route("/api/sessions/<session_id>", methods=["PATCH"])
+def session_rename(session_id):
+    body = request.get_json(silent=True) or {}
+    title = (body.get("title") or "").strip()
+    if not title:
+        return jsonify({"error": "title is required"}), 400
+    db.rename_session(session_id, title)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/sessions/<session_id>", methods=["DELETE"])
+def session_delete(session_id):
+    db.delete_session(session_id)
+    return jsonify({"ok": True})
+
+
+# ── Upload / ingest ──────────────────────────────────────────────────────
+
+@app.route("/api/upload", methods=["POST"])
+def upload():
+    session_id = request.form.get("session_id")
+    file = request.files.get("file")
+    if not session_id or not file:
+        return jsonify({"error": "session_id and file are required"}), 400
+
+    try:
+        client = get_client()
+        file_bytes = file.read()
+
+        pages = extract_text(client, file.filename, file.mimetype, file_bytes)
+        if not pages:
+            return jsonify({
+                "error": f"Couldn't extract readable text from {file.filename}. "
+                         f"It may be a scanned/image-only PDF or an unsupported "
+                         f"format."
+            }), 422
+
+        chunks = chunk_pages(pages)
+        vectors = embed_texts(client, [c["content"] for c in chunks])
+
+        doc_id = db.add_document(session_id, file.filename, file.mimetype)
+        db.add_chunks(doc_id, session_id, [
+            {"content": c["content"], "page_number": c["page_number"], "embedding": v}
+            for c, v in zip(chunks, vectors)
+        ])
+
+        return jsonify({"ok": True, "filename": file.filename, "chunks": len(chunks)})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ── Chat (retrieve + generate) ───────────────────────────────────────────
+
+@app.route("/api/chat", methods=["POST"])
+def chat():
+    body = request.get_json(silent=True) or {}
+    session_id = body.get("session_id")
+    message = (body.get("message") or "").strip()
+    if not session_id or not message:
+        return jsonify({"error": "session_id and message are required"}), 400
+
+    try:
+        client = get_client()
+
+        query_vec = embed_query(client, message)
+        matches = db.search_chunks(session_id, query_vec, top_k=6)
+
+        context_blocks, sources = [], []
+        for m in matches:
+            loc = m["filename"] + (f", page {m['page_number']}" if m["page_number"] else "")
+            context_blocks.append(f"[Source: {loc}]\n{m['content']}")
+            sources.append({"filename": m["filename"], "page": m["page_number"]})
+
+        context_text = "\n\n---\n\n".join(context_blocks) if context_blocks \
+            else "(No relevant document content was retrieved for this question.)"
+
+        history_rows = db.get_session_messages(session_id)
+        contents = [
+            types.Content(
+                role=("model" if row["role"] == "model" else "user"),
+                parts=[types.Part.from_text(text=row["content"])],
+            )
+            for row in history_rows
+        ]
+
+        prompt = (
+            "You are a careful document analyst. Answer the question using "
+            "the retrieved context below. If the context doesn't contain the "
+            "answer, say so plainly instead of guessing. Cite which document "
+            "(and page, if given) each part of your answer comes from.\n\n"
+            f"Retrieved context:\n{context_text}\n\n"
+            f"Question: {message}"
+        )
+        contents.append(types.Content(role="user", parts=[types.Part.from_text(text=prompt)]))
+
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=contents,
+        )
+        reply = response.text
+
+        db.add_message(session_id, "user", message)
+        db.add_message(session_id, "model", reply, sources=sources)
+
+        return jsonify({"reply": reply, "sources": sources})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+if __name__ == '__main__':
+    app.run(debug=True)

@@ -1,0 +1,8 @@
+flask
+google-genai
+psycopg2-binary
+pgvector
+pypdf
+python-docx
+openpyxl
+python-pptx
