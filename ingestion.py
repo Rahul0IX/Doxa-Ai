@@ -77,16 +77,17 @@ def extract_txt(file_bytes):
 
 def extract_image(client, file_bytes, mime_type):
     from google.genai import types
+    from retry import call_with_retry
     part = types.Part.from_bytes(data=file_bytes, mime_type=mime_type)
     prompt = types.Part.from_text(text=(
         "Describe this image thoroughly and transcribe any visible text "
         "verbatim. This description is the only way a downstream system "
         "will 'see' the image, so be complete and specific."
     ))
-    response = client.models.generate_content(
+    response = call_with_retry(lambda: client.models.generate_content(
         model="gemini-2.5-flash",
         contents=[types.Content(role="user", parts=[part, prompt])],
-    )
+    ))
     text = (response.text or "").strip()
     return [{"content": text, "page_number": None}] if text else []
 
