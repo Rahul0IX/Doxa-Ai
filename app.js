@@ -3,6 +3,24 @@ let activeSessionId = null;   // UUID from server
 let persistedFile   = null;   // {name} for doc pill display
 let fileUploaded    = false;  // has the file been uploaded for this session?
 let sessionsCache   = [];     // [{id, title, created_at}]
+let sessionDocs     = [];     // filenames of every doc uploaded in this session
+
+function updateDocPill() {
+    const pill = document.getElementById('docPill');
+    const label = document.getElementById('docPillName');
+    if (!sessionDocs.length) {
+        pill.style.display = 'none';
+        return;
+    }
+    if (sessionDocs.length === 1) {
+        label.textContent = sessionDocs[0];
+        pill.title = '';
+    } else {
+        label.textContent = `${sessionDocs.length} files attached`;
+        pill.title = sessionDocs.join(', ');
+    }
+    pill.style.display = 'flex';
+}
 
 // ── Boot ────────────────────────────────────────────────────────────────────
 loadSessions();
@@ -42,6 +60,7 @@ function goHome() {
     activeSessionId = null;
     persistedFile   = null;
     fileUploaded    = false;
+    sessionDocs     = [];
     show('welcomeScreen');
     hide('chatScreen');
     setNavActive('navHome');
@@ -53,6 +72,7 @@ function newChat() {
     activeSessionId = null;
     persistedFile   = null;
     fileUploaded    = false;
+    sessionDocs     = [];
     document.getElementById('messages').innerHTML = '';
     hide('welcomeScreen');
     show('chatScreen');
@@ -79,16 +99,14 @@ async function loadSession(id) {
             appendBubble(m.content, m.role === 'user' ? 'user' : 'ai')
         );
 
-        // Show doc pill if documents exist for this session
+        // Show doc pill for every document attached to this session
         const docs = data.documents || [];
+        sessionDocs = docs.map(d => d.filename);
         if (docs.length) {
             persistedFile = { name: docs[docs.length - 1].filename };
             fileUploaded  = true;
-            document.getElementById('docPillName').textContent = persistedFile.name;
-            document.getElementById('docPill').style.display = 'flex';
-        } else {
-            document.getElementById('docPill').style.display = 'none';
         }
+        updateDocPill();
 
         // Update header title from cache
         const cached = sessionsCache.find(s => s.id === id);
@@ -172,8 +190,8 @@ async function sendMessage() {
             }
             persistedFile = { name: file.name };
             fileUploaded  = true;
-            document.getElementById('docPillName').textContent = file.name;
-            document.getElementById('docPill').style.display = 'flex';
+            sessionDocs.push(file.name);
+            updateDocPill();
         } catch (err) {
             appendBubble('❌ Upload failed: ' + err.message, 'ai');
             return;
