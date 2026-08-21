@@ -15,19 +15,20 @@ EMBED_DIMENSIONS = 768
 
 def embed_texts(client, texts, task_type="RETRIEVAL_DOCUMENT"):
     from google.genai import types
+    from retry import call_with_retry
     # Batch in groups to stay well under request size limits.
     all_vectors = []
     batch_size = 32
     for i in range(0, len(texts), batch_size):
         batch = texts[i:i + batch_size]
-        result = client.models.embed_content(
+        result = call_with_retry(lambda: client.models.embed_content(
             model=EMBED_MODEL,
             contents=batch,
             config=types.EmbedContentConfig(
                 task_type=task_type,
                 output_dimensionality=EMBED_DIMENSIONS,
             ),
-        )
+        ))
         all_vectors.extend([e.values for e in result.embeddings])
     return all_vectors
 
