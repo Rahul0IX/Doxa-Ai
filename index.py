@@ -12,6 +12,7 @@ import db
 from ingestion import extract_text
 from chunking import chunk_pages
 from embeddings import embed_texts, embed_query
+from retry import call_with_retry
 
 app = Flask(__name__)
 
@@ -33,6 +34,7 @@ def handle_error(e):
 _gemini_client: genai.Client | None = None
 
 
+
 def get_client() -> genai.Client:
     global _gemini_client
     if _gemini_client is None:
@@ -41,39 +43,6 @@ def get_client() -> genai.Client:
             raise RuntimeError("GEMINI_API_KEY is not set")
         _gemini_client = genai.Client(api_key=key)
     return _gemini_client
-
-
-# TEMPORARY DIAGNOSTIC — remove this route once the DB connection is
-# confirmed working. It never returns the password: everything between
-# ":" and "@" in the credentials section is replaced with "***".
-def _mask_dsn(dsn):
-    if not dsn:
-        return None
-    if "@" in dsn and "://" in dsn:
-        scheme_and_creds, rest = dsn.split("@", 1)
-        scheme, creds = scheme_and_creds.split("://", 1)
-        user = creds.split(":", 1)[0] if ":" in creds else creds
-        return f"{scheme}://{user}:***@{rest}"
-    return "***"
-
-
-@app.route("/api/debug-env", methods=["GET"])
-def debug_env():
-    candidates = [
-        "SUPABASE_DB_URL",
-        "POSTGRES_URL",
-        "POSTGRES_PRISMA_URL",
-        "POSTGRES_URL_NON_POOLING",
-    ]
-    found = {name: os.environ.get(name) is not None for name in candidates}
-    chosen_name = next((n for n in candidates if os.environ.get(n)), None)
-    chosen_value = os.environ.get(chosen_name) if chosen_name else None
-    return jsonify({
-        "which_vars_are_set": found,
-        "the_one_actually_used": chosen_name,
-        "masked_value_being_used": _mask_dsn(chosen_value),
-        "gemini_key_set": os.environ.get("GEMINI_API_KEY") is not None,
-    })
 
 
 # ── Sessions ──────────────────────────────────────────────────────────────────
@@ -189,10 +158,16 @@ def chat():
 
         # 3. Append the augmented prompt as the final user turn.
         rag_prompt = (
-            "You are a careful document analyst. Answer the question using "
-            "the retrieved context below. If the context doesn't contain the "
-            "answer, say so plainly instead of guessing. Cite which document "
-            "(and page, if given) each part of your answer comes from.\n\n"
+            "You are a helpful, friendly document analyst having an ongoing "
+            "conversation. Respond naturally to greetings, thanks, and small "
+            "talk without mentioning documents or context. For actual "
+            "questions about the uploaded document(s), answer using the "
+            "retrieved context below and cite which document (and page, if "
+            "given) each part of your answer comes from. If the question is "
+            "genuinely about the document(s) but the context doesn't contain "
+            "the answer, say so plainly instead of guessing — but only apply "
+            "that honesty rule to real document questions, not to casual "
+            "conversation.\n\n"
             f"Retrieved context:\n{context_text}\n\n"
             f"Question: {message}"
         )
@@ -200,10 +175,10 @@ def chat():
             types.Content(role="user", parts=[types.Part.from_text(text=rag_prompt)])
         )
 
-        response = client.models.generate_content(
+        response = call_with_retry(lambda: client.models.generate_content(
             model="gemini-2.5-flash",
             contents=contents,
-        )
+        ))
         reply = response.text
 
         # 4. Persist the *raw* user message and the model reply to history.
