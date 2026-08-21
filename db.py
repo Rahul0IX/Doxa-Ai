@@ -6,6 +6,9 @@ instead of opened/closed on every call (fixes connection exhaustion on
 Supabase's free tier which caps at 25 concurrent connections).
 """
 import os
+from dotenv import load_dotenv
+load_dotenv()
+
 import json
 import psycopg2
 import psycopg2.extras
