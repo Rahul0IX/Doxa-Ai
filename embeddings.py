@@ -4,7 +4,13 @@ embedded with different task_type values, which measurably improves
 retrieval quality for asymmetric search (short query -> long chunk).
 """
 
-EMBED_MODEL = "text-embedding-004"
+# text-embedding-004 was deprecated by Google on 2026-01-14 and returns a
+# 404 as of this fix. gemini-embedding-001 is the replacement. It defaults
+# to 3072-dim output, so we explicitly truncate to 768 (via its native
+# Matryoshka support) to match the existing "vector(768)" column in
+# schema.SQL without requiring a DB migration.
+EMBED_MODEL = "gemini-embedding-001"
+EMBED_DIMENSIONS = 768
 
 
 def embed_texts(client, texts, task_type="RETRIEVAL_DOCUMENT"):
@@ -17,7 +23,10 @@ def embed_texts(client, texts, task_type="RETRIEVAL_DOCUMENT"):
         result = client.models.embed_content(
             model=EMBED_MODEL,
             contents=batch,
-            config=types.EmbedContentConfig(task_type=task_type),
+            config=types.EmbedContentConfig(
+                task_type=task_type,
+                output_dimensionality=EMBED_DIMENSIONS,
+            ),
         )
         all_vectors.extend([e.values for e in result.embeddings])
     return all_vectors
