@@ -1,8 +1,10 @@
 import os
+import traceback
 from dotenv import load_dotenv
 load_dotenv()
 
 from flask import Flask, request, jsonify
+from werkzeug.exceptions import HTTPException
 from google import genai
 from google.genai import types
 
@@ -13,9 +15,23 @@ from embeddings import embed_texts, embed_query
 
 app = Flask(__name__)
 
+
+# Catch-all: without this, an unhandled exception in any route falls through
+# to Flask's default HTML error page instead of JSON, which is what broke
+# the error display for you earlier. This makes every route fail safely as
+# JSON and prints the real traceback to the Vercel function logs.
+@app.errorhandler(Exception)
+def handle_error(e):
+    if isinstance(e, HTTPException):
+        return jsonify({"error": e.description}), e.code
+    traceback.print_exc()
+    return jsonify({"error": str(e) or e.__class__.__name__}), 500
+
+
 # ── Gemini client — created once at module level, not per-request ────────────
 # This avoids the overhead of re-instantiating the client on every API call.
 _gemini_client: genai.Client | None = None
+
 
 
 def get_client() -> genai.Client:

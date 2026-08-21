@@ -25,9 +25,26 @@ _pool: psycopg2.pool.ThreadedConnectionPool | None = None
 def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
     global _pool
     if _pool is None:
-        dsn = os.environ.get("SUPABASE_DB_URL")
+        # The Vercel<->Supabase marketplace integration does NOT create a
+        # var named SUPABASE_DB_URL — it auto-syncs POSTGRES_URL (pooled,
+        # what we want for serverless) and POSTGRES_URL_NON_POOLING
+        # (direct connection, port 5432, IPv6-only, wrong for Vercel).
+        # Check every name that could plausibly hold the connection string,
+        # pooled options first, so this works whether you set it manually
+        # or via the integration.
+        dsn = (
+            os.environ.get("SUPABASE_DB_URL")
+            or os.environ.get("POSTGRES_URL")
+            or os.environ.get("POSTGRES_PRISMA_URL")
+            or os.environ.get("POSTGRES_URL_NON_POOLING")
+        )
         if not dsn:
-            raise RuntimeError("SUPABASE_DB_URL environment variable is not set")
+            raise RuntimeError(
+                "No database connection string found. Set SUPABASE_DB_URL "
+                "(recommended: the pooler URI, port 6543) in Vercel's "
+                "environment variables, or connect the Supabase integration "
+                "so POSTGRES_URL is populated."
+            )
         _pool = psycopg2.pool.ThreadedConnectionPool(minconn=1, maxconn=5, dsn=dsn)
     return _pool
 
@@ -36,7 +53,7 @@ def get_conn():
     """Borrow a connection from the pool. Always return it with put_conn()."""
     pool = _get_pool()
     conn = pool.getconn()
-    psycopg2.extras.register_uuid(conn)
+    psycopg2.extras.register_uuid(conn_or_curs=conn)
     # register_vector fixes the adapter so Python lists serialize to the
     # "[1,2,3]" format that pgvector expects, not Postgres array "{1,2,3}".
     register_vector(conn)
