@@ -5,6 +5,11 @@ let fileUploaded    = false;  // has the file been uploaded for this session?
 let sessionsCache   = [];     // [{id, title, created_at}]
 let sessionDocs     = [];     // filenames of every doc uploaded in this session
 
+function renderMarkdown(text) {
+    const rawHtml = marked.parse(text || '', { breaks: true });
+    return DOMPurify.sanitize(rawHtml);
+}
+
 function updateDocPill() {
     const pill = document.getElementById('docPill');
     const label = document.getElementById('docPillName');
@@ -47,12 +52,59 @@ function renderHistory() {
     sessionsCache.forEach(s => {
         const item = document.createElement('div');
         item.className = 'history-item' + (s.id === activeSessionId ? ' active' : '');
-        // Escape title to prevent XSS before injecting into innerHTML
         const safeTitle = escHtml(s.title);
-        item.innerHTML = `<span class="h-icon">💬</span><span title="${safeTitle}">${safeTitle}</span>`;
-        item.onclick = () => loadSession(s.id);
+        item.innerHTML = `
+            <span class="h-icon">💬</span>
+            <span class="h-title" title="${safeTitle}">${safeTitle}</span>
+            <span class="h-actions">
+                <span class="h-action" data-action="rename" title="Rename">✎</span>
+                <span class="h-action" data-action="delete" title="Delete">🗑</span>
+            </span>`;
+        item.addEventListener('click', (e) => {
+            const actionEl = e.target.closest('.h-action');
+            if (actionEl) {
+                e.stopPropagation();
+                if (actionEl.dataset.action === 'rename') renameSession(s.id, s.title);
+                else deleteSession(s.id);
+                return;
+            }
+            loadSession(s.id);
+        });
         list.appendChild(item);
     });
+}
+
+async function renameSession(id, currentTitle) {
+    const newTitle = prompt('Rename chat:', currentTitle);
+    if (!newTitle || !newTitle.trim() || newTitle.trim() === currentTitle) return;
+    try {
+        const res = await fetch(`/api/sessions/${id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: newTitle.trim() }),
+        });
+        if (!res.ok) throw new Error('Rename failed');
+        if (id === activeSessionId) {
+            document.getElementById('chatHeaderTitle').textContent = newTitle.trim();
+        }
+        await loadSessions();
+    } catch (err) {
+        console.error(err);
+        alert('Could not rename chat. Please try again.');
+    }
+}
+
+async function deleteSession(id) {
+    if (!confirm('Delete this chat? This cannot be undone.')) return;
+    try {
+        const res = await fetch(`/api/sessions/${id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('Delete failed');
+        if (id === activeSessionId) goHome();
+        await loadSessions();
+    } catch (err) {
+        console.error(err);
+        alert('Could not delete chat. Please try again.');
+    }
 }
 
 // ── Navigation ──────────────────────────────────────────────────────────────
@@ -208,54 +260,87 @@ async function sendMessage() {
     // 4. If no message text (file-only send with no question), stop here
     if (!text) { scrollBottom(); return; }
 
-    // 5. Send chat request
+    // 5. Send chat request (streamed)
     const typingId = appendTyping();
     scrollBottom();
     document.getElementById('sendBtn').disabled = true;
 
+    let bubble = null;
+    let accumulated = '';
     try {
-        const data = await callChat(activeSessionId, text);
-        removeTyping(typingId);
-        appendBubble(data.reply, 'ai');
+        await streamChat(
+            activeSessionId,
+            text,
+            (delta) => {
+                if (!bubble) {
+                    removeTyping(typingId);
+                    bubble = appendStreamingBubble();
+                }
+                accumulated += delta;
+                bubble.innerHTML = renderMarkdown(accumulated);
+                scrollBottom();
+            },
+            () => { /* sources available here if a UI is added for them later */ }
+        );
+        if (!bubble) removeTyping(typingId); // stream ended with no text at all
     } catch (err) {
         removeTyping(typingId);
-        appendBubble('❌ ' + err.message, 'ai');
+        if (bubble) {
+            accumulated += `\n\n❌ ${err.message}`;
+            bubble.innerHTML = renderMarkdown(accumulated);
+        } else {
+            appendBubble('❌ ' + err.message, 'ai');
+        }
     }
 
     document.getElementById('sendBtn').disabled = false;
     scrollBottom();
 }
 
-// ── API ─────────────────────────────────────────────────────────────────────
-async function callChat(sessionId, message, retryCount = 0) {
-    const MAX_RETRIES = 3;
+// ── API (streaming) ─────────────────────────────────────────────────────────
+// Reads Server-Sent Events from POST /api/chat. Uses fetch + a manual reader
+// rather than EventSource, since EventSource can't send a POST body.
+async function streamChat(sessionId, message, onDelta, onDone) {
     const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: sessionId, message }),
     });
 
-    if (res.status === 429 && retryCount < MAX_RETRIES) {
-        const d    = await res.json().catch(() => ({}));
-        const text = d.error || d.reply || '';
-        // Safe parse: fallback to 30 seconds if no number found in error msg
-        const secs = parseInt((text.match(/(\d+)/) || [])[1], 10) || 30;
-        await countdown(secs + 1);
-        return callChat(sessionId, message, retryCount + 1);
+    if (!res.ok || !res.body) {
+        // A plain JSON error — happens when nothing has streamed yet
+        // (validation failure, or all backend retries exhausted).
+        let msg = res.statusText || 'Request failed';
+        try { const d = await res.json(); msg = d.error || msg; } catch {}
+        throw new Error(msg);
     }
 
-    if (!res.ok) throw new Error(await res.text());
-    return res.json();
-}
+    const reader  = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
 
-function countdown(secs) {
-    return new Promise(resolve => {
-        let r  = secs;
-        const iv = setInterval(() => {
-            r--;
-            if (r <= 0) { clearInterval(iv); resolve(); }
-        }, 1000);
-    });
+    while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const events = buffer.split('\n\n');
+        buffer = events.pop(); // keep the last (possibly incomplete) event
+
+        for (const raw of events) {
+            const line = raw.trim();
+            if (!line.startsWith('data:')) continue;
+            let payload;
+            try {
+                payload = JSON.parse(line.slice(5).trim());
+            } catch {
+                continue;
+            }
+            if (payload.error) throw new Error(payload.error);
+            if (payload.delta) onDelta(payload.delta);
+            if (payload.done) onDone(payload.sources || []);
+        }
+    }
 }
 
 // ── DOM helpers ──────────────────────────────────────────────────────────────
@@ -266,11 +351,23 @@ function appendBubble(text, type) {
     const initial = type === 'user'
         ? (document.getElementById('profileAvatar').textContent || 'U')
         : '✦';
+    const bodyHtml = type === 'ai' ? renderMarkdown(text) : escHtml(text);
     row.innerHTML = `
         <div class="msg-avatar">${initial}</div>
-        <div class="bubble">${escHtml(text)}</div>`;
+        <div class="bubble">${bodyHtml}</div>`;
     msgs.appendChild(row);
     scrollBottom();
+}
+
+function appendStreamingBubble() {
+    const msgs    = document.getElementById('messages');
+    const row     = document.createElement('div');
+    row.className = 'msg-row ai';
+    row.innerHTML = `
+        <div class="msg-avatar">✦</div>
+        <div class="bubble"></div>`;
+    msgs.appendChild(row);
+    return row.querySelector('.bubble');
 }
 
 let typingCounter = 0;
