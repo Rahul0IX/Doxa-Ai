@@ -1,9 +1,10 @@
 import os
+import json
 import traceback
 from dotenv import load_dotenv
 load_dotenv()
 
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, Response
 from werkzeug.exceptions import HTTPException
 from google import genai
 from google.genai import types
@@ -12,7 +13,7 @@ import db
 from ingestion import extract_text
 from chunking import chunk_pages
 from embeddings import embed_texts, embed_query
-from retry import call_with_retry
+from retry import call_with_retry, start_stream_with_retry
 
 app = Flask(__name__)
 
@@ -175,21 +176,57 @@ def chat():
             types.Content(role="user", parts=[types.Part.from_text(text=rag_prompt)])
         )
 
-        response = call_with_retry(lambda: client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=contents,
-        ))
-        reply = response.text
+        # 4. Open the stream. Retries happen here, before any bytes reach the
+        #    client, so a transient 503/429 still surfaces as a clean JSON
+        #    error via the normal except block below rather than mid-stream.
+        def make_iterator():
+            return client.models.generate_content_stream(
+                model="gemini-2.5-flash",
+                contents=contents,
+            )
 
-        # 4. Persist the *raw* user message and the model reply to history.
+        stream_iter, first_chunk = start_stream_with_retry(make_iterator)
+
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+    def event_stream():
+        full_text = ""
+        if first_chunk is not None and first_chunk.text:
+            full_text += first_chunk.text
+            yield f"data: {json.dumps({'delta': first_chunk.text})}\n\n"
+        try:
+            for chunk in stream_iter:
+                if chunk.text:
+                    full_text += chunk.text
+                    yield f"data: {json.dumps({'delta': chunk.text})}\n\n"
+        except Exception as e:
+            # Already streaming — can't fall back to a JSON error response at
+            # this point, so send an error event and let the frontend show
+            # whatever text arrived plus this message.
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+
+        # 5. Persist the *raw* user message and the model reply to history.
         #    Storing the raw message (not the RAG-augmented prompt) keeps the
         #    history clean for future turns.
         db.add_message(session_id, "user", message)
-        db.add_message(session_id, "model", reply, sources=sources)
+        db.add_message(session_id, "model", full_text, sources=sources)
 
-        return jsonify({"reply": reply, "sources": sources})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        yield f"data: {json.dumps({'done': True, 'sources': sources})}\n\n"
+
+    return Response(
+        event_stream(),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            # Tells Vercel/any intermediate proxy not to buffer the whole
+            # response before forwarding — without this, streaming can
+            # silently degrade to "arrives all at once" once deployed even
+            # though it streams fine locally.
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 if __name__ == '__main__':
