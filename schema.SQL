@@ -6,6 +6,13 @@ create extension if not exists pgcrypto;
 create table if not exists sessions (
     id uuid primary key default gen_random_uuid(),
     title text not null default 'New Chat',
+    -- NULL = an anonymous/guest session. Guest sessions aren't listed by
+    -- GET /api/sessions (the frontend tracks its own guest session IDs in
+    -- sessionStorage, which clears when the tab closes) and aren't
+    -- ownership-checked — anyone holding the UUID can access them, the
+    -- same trust model the whole app used before accounts existed.
+    -- Logged-in sessions are strictly scoped to their owner.
+    user_id uuid references auth.users(id) on delete cascade,
     created_at timestamptz not null default now()
 );
 
@@ -44,3 +51,8 @@ create index if not exists chunks_embedding_idx
 create index if not exists chunks_session_idx on chunks (session_id);
 create index if not exists messages_session_idx on messages (session_id);
 create index if not exists documents_session_idx on documents (session_id);
+create index if not exists sessions_user_idx on sessions (user_id);
+
+-- ─── Migration (run this if "sessions" already exists from before accounts
+--     were added — CREATE TABLE IF NOT EXISTS above won't alter it) ───────
+alter table sessions add column if not exists user_id uuid references auth.users(id) on delete cascade;
