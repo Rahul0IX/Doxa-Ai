@@ -88,14 +88,14 @@ def _rows_to_dicts(rows):
 # Sessions
 # ---------------------------------------------------------------------------
 
-def create_session(title="New Chat"):
+def create_session(title="New Chat", user_id=None):
     conn = get_conn()
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
-                "insert into sessions (title) values (%s) "
-                "returning id, title, created_at",
-                (title,),
+                "insert into sessions (title, user_id) values (%s, %s) "
+                "returning id, title, user_id, created_at",
+                (title, user_id),
             )
             row = cur.fetchone()
             conn.commit()
@@ -104,15 +104,35 @@ def create_session(title="New Chat"):
         put_conn(conn)
 
 
-def list_sessions():
+def list_sessions(user_id):
+    """Only ever called for a logged-in user — guest sessions are tracked
+    client-side (sessionStorage) instead, so this always filters by owner."""
     conn = get_conn()
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 "select id, title, created_at from sessions "
-                "order by created_at desc"
+                "where user_id = %s order by created_at desc",
+                (user_id,),
             )
             return _rows_to_dicts(cur.fetchall())
+    finally:
+        put_conn(conn)
+
+
+def get_session_owner(session_id):
+    """Returns the owning user_id (or None for a guest session), or the
+    sentinel string "missing" if no session with this id exists at all —
+    distinct from None so callers can tell "guest session" apart from
+    "doesn't exist"."""
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("select user_id from sessions where id=%s", (session_id,))
+            row = cur.fetchone()
+            if row is None:
+                return "missing"
+            return str(row[0]) if row[0] is not None else None
     finally:
         put_conn(conn)
 
