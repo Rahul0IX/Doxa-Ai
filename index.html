@@ -40,16 +40,9 @@
                 <!-- populated by JS -->
             </div>
 
-            <!-- Profile -->
-            <div class="profile-section">
-                <div class="profile-card">
-                    <div class="avatar" id="profileAvatar">R</div>
-                    <div class="profile-info">
-                        <div class="profile-name" id="profileName">Rahul Kumawat</div>
-                        <div class="profile-sub">Free plan</div>
-                    </div>
-                    <span class="profile-gear">⚙️</span>
-                </div>
+            <!-- Profile / Auth -->
+            <div class="profile-section" id="profileSection">
+                <!-- populated by JS: guest state or logged-in state -->
             </div>
         </aside>
 
@@ -103,6 +96,7 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.0/marked.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.9/purify.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="app.js"></script>
 </body>
 
