@@ -4,6 +4,7 @@ import traceback
 from dotenv import load_dotenv
 load_dotenv()
 
+import jwt as pyjwt
 from flask import Flask, request, jsonify, Response
 from werkzeug.exceptions import HTTPException
 from google import genai
@@ -35,7 +36,6 @@ def handle_error(e):
 _gemini_client: genai.Client | None = None
 
 
-
 def get_client() -> genai.Client:
     global _gemini_client
     if _gemini_client is None:
@@ -46,21 +46,90 @@ def get_client() -> genai.Client:
     return _gemini_client
 
 
+# ── Auth ───────────────────────────────────────────────────────────────────
+# Supabase issues its own JWTs on login, signed with SUPABASE_JWT_SECRET
+# (HS256). We don't run our own login system — we just verify the token
+# Supabase already issued and trust its "sub" claim as the user id.
+#
+# No token (or an invalid one) means "guest" — not an error. Guests are a
+# legitimate, first-class way to use this app; they just don't get
+# server-side history. Routes that require login check for that explicitly.
+
+def get_current_user_id():
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return None
+    token = auth_header[len("Bearer "):].strip()
+    secret = os.environ.get("SUPABASE_JWT_SECRET")
+    if not token or not secret:
+        return None
+    try:
+        payload = pyjwt.decode(
+            token, secret, algorithms=["HS256"], audience="authenticated"
+        )
+        return payload.get("sub")
+    except pyjwt.PyJWTError:
+        return None
+
+
+def authorize_session(session_id):
+    """
+    Raises a (message, status) tuple via PermissionError/LookupError-style
+    handling by returning None on success or a (jsonify, status) pair to
+    return immediately. A session with user_id=NULL (guest-created) is
+    accessible to anyone holding its UUID, matching the pre-accounts trust
+    model. A session with a user_id requires the request's token to match
+    that exact owner.
+    """
+    owner = db.get_session_owner(session_id)
+    if owner == "missing":
+        return jsonify({"error": "Session not found"}), 404
+    if owner is None:
+        return None  # guest session — open to whoever has the id
+    if owner != get_current_user_id():
+        return jsonify({"error": "Not authorized for this session"}), 403
+    return None
+
+
+@app.route("/api/config", methods=["GET"])
+def config():
+    """Public, non-secret config the frontend needs to talk to Supabase Auth
+    directly (magic-link login). The anon key is designed to be public —
+    Supabase's row-level security is what actually protects data, not
+    keeping this key secret."""
+    return jsonify({
+        "supabase_url": os.environ.get("SUPABASE_URL"),
+        "supabase_anon_key": os.environ.get("SUPABASE_ANON_KEY")
+                             or os.environ.get("SUPABASE_PUBLISHABLE_KEY"),
+    })
+
+
 # ── Sessions ──────────────────────────────────────────────────────────────────
 
 @app.route("/api/sessions", methods=["GET"])
 def sessions_list():
-    return jsonify(db.list_sessions())
+    user_id = get_current_user_id()
+    if not user_id:
+        # Guests don't get a server-side list — the frontend tracks its own
+        # session ids in sessionStorage instead. An empty list here (rather
+        # than an error) keeps the frontend simple for the "not logged in
+        # yet" case.
+        return jsonify([])
+    return jsonify(db.list_sessions(user_id))
 
 
 @app.route("/api/sessions", methods=["POST"])
 def sessions_create():
     body = request.get_json(silent=True) or {}
-    return jsonify(db.create_session(body.get("title", "New Chat")))
+    user_id = get_current_user_id()
+    return jsonify(db.create_session(body.get("title", "New Chat"), user_id=user_id))
 
 
 @app.route("/api/sessions/<session_id>", methods=["GET"])
 def session_detail(session_id):
+    denied = authorize_session(session_id)
+    if denied:
+        return denied
     return jsonify({
         "messages": db.get_session_messages(session_id),
         "documents": db.get_session_documents(session_id),
@@ -69,6 +138,9 @@ def session_detail(session_id):
 
 @app.route("/api/sessions/<session_id>", methods=["PATCH"])
 def session_rename(session_id):
+    denied = authorize_session(session_id)
+    if denied:
+        return denied
     body = request.get_json(silent=True) or {}
     title = (body.get("title") or "").strip()
     if not title:
@@ -79,6 +151,9 @@ def session_rename(session_id):
 
 @app.route("/api/sessions/<session_id>", methods=["DELETE"])
 def session_delete(session_id):
+    denied = authorize_session(session_id)
+    if denied:
+        return denied
     db.delete_session(session_id)
     return jsonify({"ok": True})
 
@@ -91,6 +166,10 @@ def upload():
     file = request.files.get("file")
     if not session_id or not file:
         return jsonify({"error": "session_id and file are required"}), 400
+
+    denied = authorize_session(session_id)
+    if denied:
+        return denied
 
     try:
         client = get_client()
@@ -127,6 +206,10 @@ def chat():
     message = (body.get("message") or "").strip()
     if not session_id or not message:
         return jsonify({"error": "session_id and message are required"}), 400
+
+    denied = authorize_session(session_id)
+    if denied:
+        return denied
 
     try:
         client = get_client()
