@@ -7,6 +7,7 @@
     <title>Doxa AI – Smart Document Search</title>
     <meta name="description"
         content="Doxa AI lets you upload documents and ask questions using Gemini-powered intelligence." />
+    <link rel="icon" type="image/png" href="assets/logo.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
@@ -20,17 +21,15 @@
         <!-- ═══ SIDEBAR ═══════════════════════════════════════════════════════ -->
         <aside class="sidebar">
 
-            <!-- Logo -->
-            <div class="logo">
-                <div class="logo-icon">✦</div>
+            <!-- Logo (click = new chat / home) -->
+            <div class="logo" onclick="goHome()" role="button" tabindex="0"
+                 onkeydown="if(event.key==='Enter')goHome()">
+                <img src="assets/logo.png" alt="Doxa AI" class="logo-icon" />
                 <span class="logo-text">Doxa AI</span>
             </div>
 
             <!-- Nav -->
-            <div class="nav-item active" id="navHome" onclick="goHome()">
-                <span class="nav-icon">🏠</span> Home
-            </div>
-            <div class="nav-item" id="navNewChat" onclick="newChat()">
+            <div class="nav-item active" id="navNewChat" onclick="goHome()">
                 <span class="nav-icon">✏️</span> New chat
             </div>
 
@@ -92,6 +91,18 @@
             </div>
 
         </main>
+    </div>
+
+    <!-- Auth modal (login / sign up) -->
+    <div class="modal-overlay hidden" id="authModal" onclick="if(event.target===this)closeAuthModal()">
+        <div class="modal-card">
+            <span class="modal-close" onclick="closeAuthModal()">&times;</span>
+            <div class="modal-brand">
+                <img src="assets/logo.png" alt="Doxa AI" />
+                <span>Doxa AI</span>
+            </div>
+            <div id="authModalContent"><!-- populated by JS --></div>
+        </div>
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.0/marked.min.js"></script>
