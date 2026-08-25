@@ -45,9 +45,8 @@ function renderMarkdown(text) {
 }
 
 // ── Profile / Login ──────────────────────────────────────────────────────────
-let loginFormOpen  = false;
-let authMode       = 'signin';  // 'signin' | 'signup'
-let signupPending  = false;     // true once signed up, waiting on email confirmation
+let authMode      = 'signin';  // 'signin' | 'signup'
+let signupPending = false;     // true once signed up, waiting on email confirmation
 
 function renderProfileSection() {
     const el = document.getElementById('profileSection');
@@ -81,65 +80,64 @@ function renderProfileSection() {
         return;
     }
 
-    if (signupPending) {
-        el.innerHTML = `
-            <div class="login-box">
-                <div class="profile-sub">✓ Check your email to confirm your account.</div>
-                <div class="profile-link" onclick="resetLoginForm()">Back</div>
-            </div>`;
-        return;
-    }
-
-    if (loginFormOpen) {
-        const isSignup = authMode === 'signup';
-        el.innerHTML = `
-            <div class="login-box">
-                <button class="google-btn" onclick="signInWithGoogle()">
-                    <svg width="16" height="16" viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.9 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.1 8 3l6-6C34.5 6 29.5 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.3-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.6 15.9 18.9 13 24 13c3.1 0 5.8 1.1 8 3l6-6C34.5 6 29.5 4 24 4c-7.7 0-14.3 4.3-17.7 10.7z"/><path fill="#4CAF50" d="M24 44c5.3 0 10.1-2 13.7-5.4l-6.3-5.3C29.4 35 26.9 36 24 36c-5.3 0-9.7-3.1-11.3-7.6l-6.5 5C9.6 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.3-2.3 4.2-4.2 5.6l6.3 5.3C40.9 36.4 44 30.8 44 24c0-1.3-.1-2.3-.4-3.5z"/></svg>
-                    Continue with Google
-                </button>
-                <div class="login-divider"><span>or</span></div>
-                <input type="email" id="loginEmail" placeholder="you@example.com" class="login-input" />
-                <input type="password" id="loginPassword" placeholder="Password" class="login-input"
-                       onkeydown="if(event.key==='Enter')submitEmailPassword()" />
-                <div class="login-actions">
-                    <button class="login-send-btn" onclick="submitEmailPassword()">${isSignup ? 'Sign up' : 'Log in'}</button>
-                    <span class="profile-link" onclick="resetLoginForm()">Cancel</span>
-                </div>
-                <div class="profile-link" style="font-size:0.72rem" onclick="toggleAuthMode()">
-                    ${isSignup ? 'Already have an account? Log in' : "Don't have an account? Sign up"}
-                </div>
-            </div>`;
-        document.getElementById('loginEmail').focus();
-        return;
-    }
-
     el.innerHTML = `
         <div class="profile-card" style="cursor:default">
             <div class="avatar" id="profileAvatar">G</div>
             <div class="profile-info">
                 <div class="profile-name">Guest</div>
-                <div class="profile-sub profile-link" onclick="showLoginForm()">Log in to save chats</div>
+                <div class="profile-sub profile-link" onclick="openAuthModal()">Log in to save chats</div>
             </div>
         </div>`;
 }
 
-function showLoginForm() {
-    loginFormOpen = true;
+// ── Auth modal ────────────────────────────────────────────────────────────────
+function openAuthModal() {
+    authMode      = 'signin';
     signupPending = false;
-    authMode = 'signin';
-    renderProfileSection();
+    document.getElementById('authModal').classList.remove('hidden');
+    renderAuthModal();
 }
 
-function resetLoginForm() {
-    loginFormOpen = false;
-    signupPending = false;
-    renderProfileSection();
+function closeAuthModal() {
+    document.getElementById('authModal').classList.add('hidden');
 }
 
 function toggleAuthMode() {
     authMode = authMode === 'signup' ? 'signin' : 'signup';
-    renderProfileSection();
+    renderAuthModal();
+}
+
+function renderAuthModal() {
+    const el = document.getElementById('authModalContent');
+
+    if (signupPending) {
+        el.innerHTML = `
+            <h2 class="modal-title">Check your email</h2>
+            <p class="modal-sub">We sent a confirmation link — click it to finish creating your account.</p>
+            <div class="profile-link" onclick="openAuthModal()">Back to log in</div>`;
+        return;
+    }
+
+    const isSignup = authMode === 'signup';
+    el.innerHTML = `
+        <h2 class="modal-title">${isSignup ? 'Create an account' : 'Log in or sign up'}</h2>
+        <p class="modal-sub">Save your chats and documents across sessions.</p>
+        <button class="google-btn" onclick="signInWithGoogle()">
+            <svg width="16" height="16" viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.9 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.1 8 3l6-6C34.5 6 29.5 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.3-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.6 15.9 18.9 13 24 13c3.1 0 5.8 1.1 8 3l6-6C34.5 6 29.5 4 24 4c-7.7 0-14.3 4.3-17.7 10.7z"/><path fill="#4CAF50" d="M24 44c5.3 0 10.1-2 13.7-5.4l-6.3-5.3C29.4 35 26.9 36 24 36c-5.3 0-9.7-3.1-11.3-7.6l-6.5 5C9.6 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.3-2.3 4.2-4.2 5.6l6.3 5.3C40.9 36.4 44 30.8 44 24c0-1.3-.1-2.3-.4-3.5z"/></svg>
+            Continue with Google
+        </button>
+        <div class="login-divider"><span>or</span></div>
+        <input type="email" id="authEmail" placeholder="you@example.com" class="login-input" />
+        <input type="password" id="authPassword" placeholder="Password" class="login-input"
+               style="margin-top:8px" onkeydown="if(event.key==='Enter')submitEmailPassword()" />
+        <button class="login-send-btn" style="width:100%;margin-top:14px"
+                onclick="submitEmailPassword()">${isSignup ? 'Sign up' : 'Continue'}</button>
+        <p style="text-align:center;margin:14px 0 0">
+            <span class="profile-link" style="font-size:0.78rem" onclick="toggleAuthMode()">
+                ${isSignup ? 'Already have an account? Log in' : "Don't have an account? Sign up"}
+            </span>
+        </p>`;
+    document.getElementById('authEmail').focus();
 }
 
 async function signInWithGoogle() {
@@ -156,8 +154,8 @@ async function signInWithGoogle() {
 }
 
 async function submitEmailPassword() {
-    const email    = (document.getElementById('loginEmail')?.value || '').trim();
-    const password = document.getElementById('loginPassword')?.value || '';
+    const email    = (document.getElementById('authEmail')?.value || '').trim();
+    const password = document.getElementById('authPassword')?.value || '';
     if (!email || !password) {
         alert('Enter both an email and a password.');
         return;
@@ -169,17 +167,19 @@ async function submitEmailPassword() {
             if (data.session) {
                 // Email confirmation is off for this project — logged in immediately.
                 currentUser = { id: data.user.id, email: data.user.email };
-                resetLoginForm();
+                closeAuthModal();
+                renderProfileSection();
                 loadSessions();
             } else {
                 signupPending = true;
-                renderProfileSection();
+                renderAuthModal();
             }
         } else {
             const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
             if (error) throw error;
             currentUser = { id: data.user.id, email: data.user.email };
-            resetLoginForm();
+            closeAuthModal();
+            renderProfileSection();
             loadSessions();
         }
     } catch (err) {
@@ -337,27 +337,12 @@ function goHome() {
     persistedFile   = null;
     fileUploaded    = false;
     sessionDocs     = [];
+    document.getElementById('messages').innerHTML = '';
     show('welcomeScreen');
     hide('chatScreen');
-    setNavActive('navHome');
-    clearFile();
-    renderHistory();
-}
-
-function newChat() {
-    activeSessionId = null;
-    persistedFile   = null;
-    fileUploaded    = false;
-    sessionDocs     = [];
-    document.getElementById('messages').innerHTML = '';
-    hide('welcomeScreen');
-    show('chatScreen');
-    document.getElementById('chatHeaderTitle').textContent = 'New Chat';
-    document.getElementById('docPill').style.display = 'none';
     setNavActive('navNewChat');
     clearFile();
     renderHistory();
-    document.getElementById('msgInput').focus();
 }
 
 async function loadSession(id) {
@@ -635,9 +620,7 @@ function show(id) { document.getElementById(id).classList.remove('hidden'); }
 function hide(id) { document.getElementById(id).classList.add('hidden'); }
 
 function setNavActive(activeId) {
-    ['navHome', 'navNewChat'].forEach(id => {
-        document.getElementById(id).classList.toggle('active', id === activeId);
-    });
+    document.getElementById('navNewChat').classList.toggle('active', activeId === 'navNewChat');
 }
 
 function autoResize(el) {
@@ -650,4 +633,4 @@ function handleKey(e) {
         e.preventDefault();
         sendMessage();
     }
-}
+        }
