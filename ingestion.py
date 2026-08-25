@@ -112,3 +112,4 @@ def extract_text(client, filename, mime_type, file_bytes):
 
     # Unknown extension — try as plain text before giving up.
     return extract_txt(file_bytes)
+  
