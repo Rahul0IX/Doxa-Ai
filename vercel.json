@@ -1,17 +1,50 @@
 {
   "version": 2,
   "builds": [
-    { "src": "index.py",   "use": "@vercel/python", "config": { "maxDuration": 60 } },
-    { "src": "index.html", "use": "@vercel/static" },
-    { "src": "style.css",  "use": "@vercel/static" },
-    { "src": "app.js",     "use": "@vercel/static" },
-    { "src": "assets/**",  "use": "@vercel/static" }
+    {
+      "src": "index.py",
+      "use": "@vercel/python",
+      "config": {
+        "maxDuration": 60
+      }
+    },
+    {
+      "src": "index.html",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "style.css",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "app.js",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "Assets/**",
+      "use": "@vercel/static"
+    }
   ],
   "routes": [
-    { "src": "/api/(.*)",    "dest": "/index.py" },
-    { "src": "/style.css",   "dest": "/style.css" },
-    { "src": "/app.js",      "dest": "/app.js" },
-    { "src": "/assets/(.*)", "dest": "/assets/$1" },
-    { "src": "/",            "dest": "/index.html" }
+    {
+      "src": "/api/(.*)",
+      "dest": "/index.py"
+    },
+    {
+      "src": "/style.css",
+      "dest": "/style.css"
+    },
+    {
+      "src": "/app.js",
+      "dest": "/app.js"
+    },
+    {
+      "src": "/Assets/(.*)",
+      "dest": "/Assets/$1"
+    },
+    {
+      "src": "/",
+      "dest": "/index.html"
+    }
   ]
 }
