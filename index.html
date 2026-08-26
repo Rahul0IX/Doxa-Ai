@@ -19,18 +19,33 @@
     <div class="app">
 
         <!-- ═══ SIDEBAR ═══════════════════════════════════════════════════════ -->
-        <aside class="sidebar">
+        <aside class="sidebar" id="sidebar">
 
-            <!-- Logo (click = new chat / home) -->
-            <div class="logo" onclick="goHome()" role="button" tabindex="0"
-                 onkeydown="if(event.key==='Enter')goHome()">
-                <img src="Assets/logo.png" alt="Doxa AI" class="logo-icon" />
-                <span class="logo-text">Doxa AI</span>
+            <div class="sidebar-top">
+                <!-- Logo (click = new chat / home) -->
+                <div class="logo" onclick="goHome()" role="button" tabindex="0"
+                    onkeydown="if(event.key==='Enter')goHome()">
+                    <img src="Assets/logo.png" alt="Doxa AI" class="logo-icon" />
+                    <span class="logo-text">Doxa AI</span>
+                </div>
+                <button class="sidebar-toggle" id="sidebarToggleBtn" onclick="toggleSidebar()" title="Toggle sidebar"
+                    aria-label="Toggle sidebar">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                        stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="4" width="18" height="16" rx="3" />
+                        <line x1="9.5" y1="4" x2="9.5" y2="20" />
+                    </svg>
+                </button>
             </div>
 
             <!-- Nav -->
-            <div class="nav-item active" id="navNewChat" onclick="goHome()">
-                <span class="nav-icon">✏️</span> New chat
+            <div class="nav-item active" id="navNewChat" onclick="goHome()" title="New chat">
+                <span class="nav-icon">✏️</span><span class="nav-label">New chat</span>
+            </div>
+
+            <!-- Search -->
+            <div class="search-box">
+                <input type="text" id="historySearch" placeholder="Search chats" oninput="renderHistory()" />
             </div>
 
             <!-- History -->
@@ -44,6 +59,19 @@
                 <!-- populated by JS: guest state or logged-in state -->
             </div>
         </aside>
+
+        <!-- Floating button to reopen a collapsed/closed sidebar -->
+        <button class="sidebar-open-btn hidden" id="sidebarOpenBtn" onclick="toggleSidebar()" title="Open sidebar"
+            aria-label="Open sidebar">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="3" />
+                <line x1="9.5" y1="4" x2="9.5" y2="20" />
+            </svg>
+        </button>
+
+        <!-- Mobile backdrop, shown behind the sidebar when it's open as a drawer -->
+        <div class="sidebar-backdrop" id="sidebarBackdrop" onclick="closeSidebarMobile()"></div>
 
         <!-- ═══ MAIN ══════════════════════════════════════════════════════════ -->
         <main class="main">

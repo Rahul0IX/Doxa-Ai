@@ -1,11 +1,11 @@
 // ── State ───────────────────────────────────────────────────────────────────
 let activeSessionId = null;   // UUID from server
-let persistedFile   = null;   // {name} for doc pill display
-let fileUploaded    = false;  // has the file been uploaded for this session?
-let sessionsCache   = [];     // [{id, title, created_at}] — logged-in users only
-let sessionDocs     = [];     // filenames of every doc uploaded in this session
-let currentUser     = null;   // {id, email} when logged in, else null
-let supabaseClient  = null;
+let persistedFile = null;   // {name} for doc pill display
+let fileUploaded = false;  // has the file been uploaded for this session?
+let sessionsCache = [];     // [{id, title, created_at}] — logged-in users only
+let sessionDocs = [];     // filenames of every doc uploaded in this session
+let currentUser = null;   // {id, email} when logged in, else null
+let supabaseClient = null;
 
 const GUEST_KEY = 'doxa_guest_sessions';
 
@@ -23,9 +23,60 @@ function saveGuestSessions(list) {
 
 function addGuestSession(id, title) {
     const list = getGuestSessions();
-    list.unshift({ id, title });
+    list.unshift({ id, title, created_at: new Date().toISOString() });
     saveGuestSessions(list);
 }
+
+// ── Sidebar: collapse (desktop) / drawer (mobile) ────────────────────────────
+const SIDEBAR_BREAKPOINT = 860;
+const SIDEBAR_COLLAPSED_KEY = 'doxa_sidebar_collapsed';
+
+function isMobileViewport() {
+    return window.innerWidth <= SIDEBAR_BREAKPOINT;
+}
+
+function applySidebarUi() {
+    const app = document.querySelector('.app');
+    const openBtn = document.getElementById('sidebarOpenBtn');
+    if (isMobileViewport()) {
+        app.classList.remove('sidebar-collapsed');
+        const isOpen = app.classList.contains('sidebar-mobile-open');
+        openBtn.classList.toggle('hidden', isOpen);
+    } else {
+        app.classList.remove('sidebar-mobile-open');
+        const isCollapsed = app.classList.contains('sidebar-collapsed');
+        openBtn.classList.toggle('hidden', !isCollapsed);
+    }
+}
+
+function toggleSidebar() {
+    const app = document.querySelector('.app');
+    if (isMobileViewport()) {
+        app.classList.toggle('sidebar-mobile-open');
+    } else {
+        app.classList.toggle('sidebar-collapsed');
+        localStorage.setItem(
+            SIDEBAR_COLLAPSED_KEY,
+            app.classList.contains('sidebar-collapsed') ? '1' : '0'
+        );
+    }
+    applySidebarUi();
+}
+
+function closeSidebarMobile() {
+    document.querySelector('.app').classList.remove('sidebar-mobile-open');
+    applySidebarUi();
+}
+
+(function initSidebarUi() {
+    const app = document.querySelector('.app');
+    if (!isMobileViewport() && localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1') {
+        app.classList.add('sidebar-collapsed');
+    }
+    applySidebarUi();
+})();
+
+window.addEventListener('resize', applySidebarUi);
 
 // Attaches the Supabase auth token to API calls when logged in. Guests send
 // no Authorization header at all — the backend treats that as guest access.
@@ -45,7 +96,7 @@ function renderMarkdown(text) {
 }
 
 // ── Profile / Login ──────────────────────────────────────────────────────────
-let authMode      = 'signin';  // 'signin' | 'signup'
+let authMode = 'signin';  // 'signin' | 'signup'
 let signupPending = false;     // true once signed up, waiting on email confirmation
 
 function renderProfileSection() {
@@ -92,7 +143,7 @@ function renderProfileSection() {
 
 // ── Auth modal ────────────────────────────────────────────────────────────────
 function openAuthModal() {
-    authMode      = 'signin';
+    authMode = 'signin';
     signupPending = false;
     document.getElementById('authModal').classList.remove('hidden');
     renderAuthModal();
@@ -154,7 +205,7 @@ async function signInWithGoogle() {
 }
 
 async function submitEmailPassword() {
-    const email    = (document.getElementById('authEmail')?.value || '').trim();
+    const email = (document.getElementById('authEmail')?.value || '').trim();
     const password = document.getElementById('authPassword')?.value || '';
     if (!email || !password) {
         alert('Enter both an email and a password.');
@@ -261,33 +312,84 @@ async function loadSessions() {
 function renderHistory() {
     const list = document.getElementById('historyList');
     list.innerHTML = '';
+
     if (!sessionsCache.length) {
-        list.innerHTML = '<div style="padding:8px 12px;font-size:0.78rem;color:var(--text-muted);opacity:0.5">No history yet</div>';
+        list.innerHTML = '<div class="history-empty">No history yet</div>';
         return;
     }
-    sessionsCache.forEach(s => {
-        const item = document.createElement('div');
-        item.className = 'history-item' + (s.id === activeSessionId ? ' active' : '');
-        const safeTitle = escHtml(s.title);
-        item.innerHTML = `
-            <span class="h-icon">💬</span>
-            <span class="h-title" title="${safeTitle}">${safeTitle}</span>
-            <span class="h-actions">
-                <span class="h-action" data-action="rename" title="Rename">✎</span>
-                <span class="h-action" data-action="delete" title="Delete">🗑</span>
-            </span>`;
-        item.addEventListener('click', (e) => {
-            const actionEl = e.target.closest('.h-action');
-            if (actionEl) {
-                e.stopPropagation();
-                if (actionEl.dataset.action === 'rename') renameSession(s.id, s.title);
-                else deleteSession(s.id);
-                return;
-            }
-            loadSession(s.id);
-        });
-        list.appendChild(item);
+
+    const query = (document.getElementById('historySearch')?.value || '').trim().toLowerCase();
+    const filtered = query
+        ? sessionsCache.filter(s => (s.title || '').toLowerCase().includes(query))
+        : sessionsCache;
+
+    if (!filtered.length) {
+        list.innerHTML = '<div class="history-empty">No chats match your search</div>';
+        return;
+    }
+
+    groupSessionsByDate(filtered).forEach(group => {
+        if (!group.items.length) return;
+        const label = document.createElement('div');
+        label.className = 'history-group-label';
+        label.textContent = group.label;
+        list.appendChild(label);
+        group.items.forEach(s => list.appendChild(buildHistoryItem(s)));
     });
+}
+
+function buildHistoryItem(s) {
+    const item = document.createElement('div');
+    item.className = 'history-item' + (s.id === activeSessionId ? ' active' : '');
+    const safeTitle = escHtml(s.title);
+    item.innerHTML = `
+        <span class="h-icon">💬</span>
+        <span class="h-title" title="${safeTitle}">${safeTitle}</span>
+        <span class="h-actions">
+            <span class="h-action" data-action="rename" title="Rename">✎</span>
+            <span class="h-action" data-action="delete" title="Delete">🗑</span>
+        </span>`;
+    item.addEventListener('click', (e) => {
+        const actionEl = e.target.closest('.h-action');
+        if (actionEl) {
+            e.stopPropagation();
+            if (actionEl.dataset.action === 'rename') renameSession(s.id, s.title);
+            else deleteSession(s.id);
+            return;
+        }
+        loadSession(s.id);
+    });
+    return item;
+}
+
+// Buckets sessions into ChatGPT/Gemini-style relative-date groups based on
+// created_at. Sessions with no/invalid created_at fall into "Older".
+function groupSessionsByDate(sessions) {
+    const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const today = startOfDay(new Date());
+    const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
+    const weekAgo = new Date(today); weekAgo.setDate(today.getDate() - 7);
+    const monthAgo = new Date(today); monthAgo.setDate(today.getDate() - 30);
+
+    const buckets = { today: [], yesterday: [], week: [], month: [], older: [] };
+    sessions.forEach(s => {
+        const created = s.created_at ? new Date(s.created_at) : null;
+        if (!created || isNaN(created.getTime())) { buckets.older.push(s); return; }
+        const day = startOfDay(created);
+        if (day.getTime() === today.getTime()) buckets.today.push(s);
+        else if (day.getTime() === yesterday.getTime()) buckets.yesterday.push(s);
+        else if (day > weekAgo) buckets.week.push(s);
+        else if (day > monthAgo) buckets.month.push(s);
+        else buckets.older.push(s);
+    });
+
+    return [
+        { label: 'Today', items: buckets.today },
+        { label: 'Yesterday', items: buckets.yesterday },
+        { label: 'Previous 7 days', items: buckets.week },
+        { label: 'Previous 30 days', items: buckets.month },
+        { label: 'Older', items: buckets.older },
+    ];
 }
 
 async function renameSession(id, currentTitle) {
@@ -334,15 +436,16 @@ async function deleteSession(id) {
 // ── Navigation ──────────────────────────────────────────────────────────────
 function goHome() {
     activeSessionId = null;
-    persistedFile   = null;
-    fileUploaded    = false;
-    sessionDocs     = [];
+    persistedFile = null;
+    fileUploaded = false;
+    sessionDocs = [];
     document.getElementById('messages').innerHTML = '';
     show('welcomeScreen');
     hide('chatScreen');
     setNavActive('navNewChat');
     clearFile();
     renderHistory();
+    if (isMobileViewport()) closeSidebarMobile();
 }
 
 async function loadSession(id) {
@@ -352,8 +455,8 @@ async function loadSession(id) {
         const data = await res.json();
 
         activeSessionId = id;
-        persistedFile   = null;
-        fileUploaded    = false;
+        persistedFile = null;
+        fileUploaded = false;
 
         document.getElementById('messages').innerHTML = '';
         (data.messages || []).forEach(m =>
@@ -365,7 +468,7 @@ async function loadSession(id) {
         sessionDocs = docs.map(d => d.filename);
         if (docs.length) {
             persistedFile = { name: docs[docs.length - 1].filename };
-            fileUploaded  = true;
+            fileUploaded = true;
         }
         updateDocPill();
 
@@ -378,6 +481,7 @@ async function loadSession(id) {
         setNavActive(null);
         renderHistory();
         scrollBottom();
+        if (isMobileViewport()) closeSidebarMobile();
     } catch (err) {
         console.error('loadSession error:', err);
     }
@@ -390,7 +494,7 @@ function triggerFileInput() {
 
 function onFileSelected() {
     const fi = document.getElementById('fileInput');
-    const f  = fi.files[0];
+    const f = fi.files[0];
     if (!f) return;
     document.getElementById('filePillName').textContent = f.name;
     document.getElementById('filePill').classList.add('show');
@@ -407,9 +511,9 @@ function clearFile() {
 // ── Send ────────────────────────────────────────────────────────────────────
 async function sendMessage() {
     const input = document.getElementById('msgInput');
-    const fi    = document.getElementById('fileInput');
-    const text  = input.value.trim();
-    const file  = fi.files[0];
+    const fi = document.getElementById('fileInput');
+    const text = input.value.trim();
+    const file = fi.files[0];
 
     if (!text && !file) return;
 
@@ -451,7 +555,7 @@ async function sendMessage() {
                 throw new Error(d.error || res.statusText);
             }
             persistedFile = { name: file.name };
-            fileUploaded  = true;
+            fileUploaded = true;
             sessionDocs.push(file.name);
             updateDocPill();
         } catch (err) {
@@ -521,11 +625,11 @@ async function streamChat(sessionId, message, onDelta, onDone) {
         // A plain JSON error — happens when nothing has streamed yet
         // (validation failure, or all backend retries exhausted).
         let msg = res.statusText || 'Request failed';
-        try { const d = await res.json(); msg = d.error || msg; } catch {}
+        try { const d = await res.json(); msg = d.error || msg; } catch { }
         throw new Error(msg);
     }
 
-    const reader  = res.body.getReader();
+    const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
 
@@ -555,8 +659,8 @@ async function streamChat(sessionId, message, onDelta, onDone) {
 
 // ── DOM helpers ──────────────────────────────────────────────────────────────
 function appendBubble(text, type) {
-    const msgs    = document.getElementById('messages');
-    const row     = document.createElement('div');
+    const msgs = document.getElementById('messages');
+    const row = document.createElement('div');
     row.className = 'msg-row ' + type;
     const initial = type === 'user'
         ? (document.getElementById('profileAvatar').textContent || 'U')
@@ -570,8 +674,8 @@ function appendBubble(text, type) {
 }
 
 function appendStreamingBubble() {
-    const msgs    = document.getElementById('messages');
-    const row     = document.createElement('div');
+    const msgs = document.getElementById('messages');
+    const row = document.createElement('div');
     row.className = 'msg-row ai';
     row.innerHTML = `
         <div class="msg-avatar">✦</div>
@@ -582,11 +686,11 @@ function appendStreamingBubble() {
 
 let typingCounter = 0;
 function appendTyping() {
-    const id      = 'typing-' + (++typingCounter);
-    const msgs    = document.getElementById('messages');
-    const row     = document.createElement('div');
+    const id = 'typing-' + (++typingCounter);
+    const msgs = document.getElementById('messages');
+    const row = document.createElement('div');
     row.className = 'msg-row ai';
-    row.id        = id;
+    row.id = id;
     row.innerHTML = `
         <div class="msg-avatar">✦</div>
         <div class="bubble" style="padding:14px 18px">
@@ -612,7 +716,7 @@ function escHtml(str) {
 }
 
 function scrollBottom() {
-    const msgs    = document.getElementById('messages');
+    const msgs = document.getElementById('messages');
     msgs.scrollTop = msgs.scrollHeight;
 }
 
@@ -633,4 +737,4 @@ function handleKey(e) {
         e.preventDefault();
         sendMessage();
     }
-        }
+}
