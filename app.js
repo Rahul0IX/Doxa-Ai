@@ -27,6 +27,32 @@ function addGuestSession(id, title) {
     saveGuestSessions(list);
 }
 
+// Called right after login. Chats started before signing in are created as
+// "guest sessions" (owned by nobody, tracked only in this browser's
+// sessionStorage) — without this, they'd vanish from the sidebar the
+// moment you log in, since the server only lists sessions your account
+// owns. This hands the server your locally-tracked guest ids so it can
+// attach them to your account.
+async function claimGuestSessions() {
+    const guestSessions = getGuestSessions();
+    if (!guestSessions.length) return;
+    try {
+        const res = await authedFetch('/api/sessions/claim', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ session_ids: guestSessions.map(s => s.id) }),
+        });
+        if (res.ok) {
+            // Now owned by the account — the server list will include them
+            // from here on, so stop tracking them locally to avoid dupes.
+            saveGuestSessions([]);
+        }
+    } catch (err) {
+        console.error('Could not claim guest sessions:', err);
+        // Non-fatal: chats just stay guest-only for now, nothing is lost.
+    }
+}
+
 // ── Sidebar: collapsed rail (icon-only) vs expanded ──────────────────────────
 // A single .sidebar-collapsed class on .app drives both the desktop rail and
 // the mobile default state; on mobile, expanding becomes an overlay drawer
@@ -223,6 +249,7 @@ async function submitEmailPassword() {
             if (data.session) {
                 // Email confirmation is off for this project — logged in immediately.
                 currentUser = { id: data.user.id, email: data.user.email };
+                await claimGuestSessions();
                 closeAuthModal();
                 renderProfileSection();
                 loadSessions();
@@ -234,6 +261,7 @@ async function submitEmailPassword() {
             const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
             if (error) throw error;
             currentUser = { id: data.user.id, email: data.user.email };
+            await claimGuestSessions();
             closeAuthModal();
             renderProfileSection();
             loadSessions();
@@ -286,8 +314,11 @@ async function initAuth() {
         const { data: { session } } = await supabaseClient.auth.getSession();
         currentUser = session?.user ? { id: session.user.id, email: session.user.email } : null;
 
-        supabaseClient.auth.onAuthStateChange((_event, session) => {
+        supabaseClient.auth.onAuthStateChange(async (_event, session) => {
             currentUser = session?.user ? { id: session.user.id, email: session.user.email } : null;
+            if (_event === 'SIGNED_IN' && currentUser) {
+                await claimGuestSessions();
+            }
             renderProfileSection();
             loadSessions();
         });
@@ -505,6 +536,31 @@ function onFileSelected() {
     document.getElementById('filePill').classList.add('show');
     // New file selected — mark as not yet uploaded
     fileUploaded = false;
+    setFilePillState('staged');
+}
+
+// Drives the three visible states of the "staged" file pill so it's never
+// ambiguous whether a file has actually reached the server yet:
+//   staged    — picked locally, upload happens when you hit Send
+//   uploading — request in flight (shown briefly while /api/upload runs)
+//   uploaded  — confirmed attached to the session
+function setFilePillState(state) {
+    const pill = document.getElementById('filePill');
+    const icon = document.getElementById('filePillIcon');
+    const remove = document.getElementById('filePillRemove');
+    pill.classList.remove('file-pill-staged', 'file-pill-uploading', 'file-pill-uploaded');
+    pill.classList.add(`file-pill-${state}`);
+    if (state === 'staged') {
+        icon.textContent = '📎';
+        remove.style.display = '';
+    } else if (state === 'uploading') {
+        icon.textContent = '';
+        icon.innerHTML = '<span class="file-pill-spinner"></span>';
+        remove.style.display = 'none';
+    } else if (state === 'uploaded') {
+        icon.textContent = '✓';
+        remove.style.display = '';
+    }
 }
 
 function clearFile() {
@@ -550,6 +606,7 @@ async function sendMessage() {
 
     // 2. Upload file to server if a new one is staged
     if (file) {
+        setFilePillState('uploading');
         const formData = new FormData();
         formData.append('session_id', activeSessionId);
         formData.append('file', file);
@@ -562,8 +619,10 @@ async function sendMessage() {
             persistedFile = { name: file.name };
             fileUploaded = true;
             sessionDocs.push(file.name);
+            setFilePillState('uploaded');
             updateDocPill();
         } catch (err) {
+            setFilePillState('staged');
             appendBubble('❌ Upload failed: ' + err.message, 'ai');
             return;
         }

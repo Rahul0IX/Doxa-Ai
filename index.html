@@ -111,8 +111,9 @@
                     <div style="flex:1; display:flex; flex-direction:column; gap:6px;">
                         <!-- file pill -->
                         <div class="file-pill" id="filePill">
+                            <span class="file-pill-icon" id="filePillIcon">📎</span>
                             <span id="filePillName"></span>
-                            <span class="remove-file" onclick="clearFile()">✕</span>
+                            <span class="remove-file" id="filePillRemove" onclick="clearFile()">✕</span>
                         </div>
                         <textarea id="msgInput" class="msg-input" rows="1" placeholder="Ask anything…"
                             onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>

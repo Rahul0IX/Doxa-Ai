@@ -861,6 +861,51 @@ body {
     display: flex;
 }
 
+.file-pill-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    flex-shrink: 0;
+}
+
+/* Staged — picked locally, not yet sent to the server */
+.file-pill.file-pill-staged {
+    background: rgba(139, 120, 255, 0.12);
+    border: 1px solid rgba(139, 120, 255, 0.25);
+    color: var(--accent);
+}
+
+/* Uploading — request in flight */
+.file-pill.file-pill-uploading {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: var(--text-muted);
+}
+
+.file-pill-spinner {
+    width: 10px;
+    height: 10px;
+    border: 1.5px solid rgba(255, 255, 255, 0.25);
+    border-top-color: var(--text-muted);
+    border-radius: 50%;
+    display: inline-block;
+    animation: filePillSpin 0.7s linear infinite;
+}
+
+@keyframes filePillSpin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+/* Uploaded — confirmed attached to the session */
+.file-pill.file-pill-uploaded {
+    background: rgba(60, 200, 130, 0.12);
+    border: 1px solid rgba(60, 200, 130, 0.3);
+    color: #4ade80;
+}
+
 .file-pill .remove-file {
     cursor: pointer;
     opacity: 0.7;

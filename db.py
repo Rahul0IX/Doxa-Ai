@@ -137,6 +137,32 @@ def get_session_owner(session_id):
         put_conn(conn)
 
 
+def claim_sessions(session_ids, user_id):
+    """
+    Attaches guest sessions (user_id IS NULL) to a newly logged-in account,
+    so chats started before login don't become invisible once you sign in.
+    Only claims sessions that are still unowned — never reassigns a session
+    another account already owns, and silently ignores ids that don't exist
+    or aren't guest sessions. Returns the list of ids actually claimed.
+    """
+    if not session_ids:
+        return []
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "update sessions set user_id = %s "
+                "where id = any(%s) and user_id is null "
+                "returning id",
+                (user_id, session_ids),
+            )
+            claimed = [str(row[0]) for row in cur.fetchall()]
+            conn.commit()
+            return claimed
+    finally:
+        put_conn(conn)
+
+
 def rename_session(session_id, title):
     conn = get_conn()
     try:

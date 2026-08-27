@@ -144,6 +144,30 @@ def sessions_create():
     return jsonify(db.create_session(body.get("title", "New Chat"), user_id=user_id))
 
 
+@app.route("/api/sessions/claim", methods=["POST"])
+def sessions_claim():
+    """
+    Called right after login. Attaches any guest sessions the browser has
+    been tracking locally (sessionStorage) to the now-authenticated
+    account, so chats started before signing in don't disappear from the
+    sidebar the moment you log in — see get_current_user_id()'s docstring
+    for why guest sessions have user_id=NULL in the first place.
+    """
+    user_id = get_current_user_id()
+    if not user_id:
+        return jsonify({"error": "Login required"}), 401
+    body = request.get_json(silent=True) or {}
+    session_ids = body.get("session_ids") or []
+    if not isinstance(session_ids, list) or len(session_ids) > 200:
+        return jsonify({"error": "session_ids must be a list (max 200)"}), 400
+    try:
+        claimed = db.claim_sessions(session_ids, user_id)
+    except Exception:
+        # Most likely a malformed id in the list — nothing to claim safely.
+        return jsonify({"error": "Could not claim sessions"}), 400
+    return jsonify({"claimed": claimed})
+
+
 @app.route("/api/sessions/<session_id>", methods=["GET"])
 def session_detail(session_id):
     denied = authorize_session(session_id)
