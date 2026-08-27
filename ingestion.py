@@ -15,6 +15,46 @@ import openpyxl
 from pptx import Presentation
 
 
+class UnreadableFile(ValueError):
+    """Raised when file_bytes' actual content doesn't match what the
+    filename/MIME type claim it is. Caught in index.py's upload() and
+    turned into a clean 422, instead of either a confusing 500 from a
+    parser choking on the wrong bytes, or (for the txt/csv/md fallback,
+    which has no parser to choke) silently "succeeding" at decoding
+    arbitrary binary junk as garbled text and burning a real embedding
+    call on it.
+    """
+
+
+# Enough of each format's magic bytes to distinguish real content from a
+# mislabeled/corrupted upload, without pulling in a full type-sniffing
+# dependency. PDFs and images have their own fixed signatures; docx/xlsx/
+# pptx are all just ZIP archives under the hood, so they share one.
+_ZIP_MAGIC = b"PK\x03\x04"
+_SIGNATURES = {
+    "pdf": (b"%PDF-",),
+    "docx": (_ZIP_MAGIC,),
+    "xlsx": (_ZIP_MAGIC,),
+    "xlsm": (_ZIP_MAGIC,),
+    "pptx": (_ZIP_MAGIC,),
+    "png": (b"\x89PNG\r\n\x1a\n",),
+    "jpg": (b"\xff\xd8\xff",),
+    "jpeg": (b"\xff\xd8\xff",),
+    "gif": (b"GIF87a", b"GIF89a"),
+    "webp": (b"RIFF",),  # full check (RIFF....WEBP) not worth the complexity here
+}
+
+
+def _check_signature(ext, file_bytes):
+    sigs = _SIGNATURES.get(ext)
+    if sigs and not any(file_bytes.startswith(s) for s in sigs):
+        raise UnreadableFile(
+            f"This doesn't look like a valid .{ext} file — its content "
+            f"doesn't match a .{ext} file's expected format. It may be "
+            f"corrupted, renamed, or a different file type."
+        )
+
+
 def extract_pdf(file_bytes):
     reader = PdfReader(io.BytesIO(file_bytes))
     pages = []
@@ -96,20 +136,24 @@ def extract_text(client, filename, mime_type, file_bytes):
     ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
 
     if ext == "pdf" or mime_type == "application/pdf":
+        _check_signature("pdf", file_bytes)
         return extract_pdf(file_bytes)
     if ext == "docx":
+        _check_signature("docx", file_bytes)
         return extract_docx(file_bytes)
     if ext in ("xlsx", "xlsm"):
+        _check_signature(ext, file_bytes)
         return extract_xlsx(file_bytes)
     if ext == "pptx":
+        _check_signature("pptx", file_bytes)
         return extract_pptx(file_bytes)
     if ext in ("txt", "md", "csv"):
         return extract_txt(file_bytes)
     if ext in ("png", "jpg", "jpeg", "webp", "gif") or (
         mime_type and mime_type.startswith("image/")
     ):
+        _check_signature(ext, file_bytes)
         return extract_image(client, file_bytes, mime_type or f"image/{ext}")
 
     # Unknown extension — try as plain text before giving up.
     return extract_txt(file_bytes)
-  

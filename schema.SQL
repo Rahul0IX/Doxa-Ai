@@ -60,3 +60,26 @@ create index if not exists chunks_session_idx on chunks (session_id);
 create index if not exists messages_session_idx on messages (session_id);
 create index if not exists documents_session_idx on documents (session_id);
 create index if not exists sessions_user_idx on sessions (user_id);
+
+-- ─── Row-Level Security ─────────────────────────────────────────────────
+-- CRITICAL: without this, these tables are reachable through Supabase's
+-- auto-generated REST API (PostgREST) using nothing but the public anon
+-- key — the same key /api/config hands to every browser tab. That's fine
+-- for the *pieces* Supabase's own model expects to be public (auth), but
+-- these tables are not: anyone with that key could otherwise read or
+-- delete every user's sessions, messages, documents and chunks directly,
+-- completely bypassing index.py's authorize_session() checks, since those
+-- only run for requests that go through our own Flask routes.
+--
+-- Enabling RLS with zero policies denies PostgREST's anon/authenticated
+-- roles entirely (safe default — this backend was never meant to be
+-- queried straight from the browser). It does NOT affect this app: index.py
+-- talks to Postgres directly over SUPABASE_DB_URL/POSTGRES_URL using the
+-- privileged database role from that connection string, which — like any
+-- normal Postgres superuser/owner role — bypasses RLS regardless of
+-- whether policies exist. Ownership checks stay exactly where they already
+-- are: in authorize_session() in index.py.
+alter table sessions  enable row level security;
+alter table documents enable row level security;
+alter table chunks    enable row level security;
+alter table messages  enable row level security;

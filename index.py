@@ -1,17 +1,20 @@
 import os
 import json
+import logging
 import traceback
 from dotenv import load_dotenv
 load_dotenv()
 
 import jwt as pyjwt
+
+log = logging.getLogger(__name__)
 from flask import Flask, request, jsonify, Response
 from werkzeug.exceptions import HTTPException
 from google import genai
 from google.genai import types
 
 import db
-from ingestion import extract_text
+from ingestion import extract_text, UnreadableFile
 from chunking import chunk_pages
 from embeddings import embed_texts, embed_query
 from retry import call_with_retry, start_stream_with_retry
@@ -66,28 +69,85 @@ def get_client() -> genai.Client:
 
 
 # ── Auth ───────────────────────────────────────────────────────────────────
-# Supabase issues its own JWTs on login, signed with SUPABASE_JWT_SECRET
-# (HS256). We don't run our own login system — we just verify the token
-# Supabase already issued and trust its "sub" claim as the user id.
+# Supabase issues its own JWTs on login. Depending on the project's Auth
+# settings, those are signed one of two ways:
 #
-# No token (or an invalid one) means "guest" — not an error. Guests are a
-# legitimate, first-class way to use this app; they just don't get
-# server-side history. Routes that require login check for that explicitly.
+#   1. Legacy shared secret (HS256) — verify with SUPABASE_JWT_SECRET.
+#   2. JWT signing keys (ES256/RS256), Supabase's newer default for projects
+#      created after the "JWT signing keys" rollout — there is no shared
+#      secret at all, and verification instead requires the project's
+#      public keys, fetched from its JWKS endpoint.
+#
+# We don't run our own login system — we just verify the token Supabase
+# already issued and trust its "sub" claim as the user id. Getting this
+# wrong doesn't look like an auth error: get_current_user_id() just quietly
+# returns None, every logged-in request gets treated as a guest, and chats
+# silently stop attaching to the account (see sessions_create /
+# sessions_list below). So this verifies against whichever method the
+# project actually uses, and logs (rather than swallows) any failure that
+# isn't simply "no token was sent".
+#
+# No token at all means "guest" — not an error. Guests are a legitimate,
+# first-class way to use this app; they just don't get server-side history.
+# Routes that require login check for that explicitly.
+
+_jwk_client = None
+
+def _get_jwk_client():
+    global _jwk_client
+    if _jwk_client is None:
+        supabase_url = os.environ.get("SUPABASE_URL", "").rstrip("/")
+        if not supabase_url:
+            return None
+        _jwk_client = pyjwt.PyJWKClient(
+            f"{supabase_url}/auth/v1/.well-known/jwks.json"
+        )
+    return _jwk_client
+
 
 def get_current_user_id():
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
         return None
     token = auth_header[len("Bearer "):].strip()
-    secret = os.environ.get("SUPABASE_JWT_SECRET")
-    if not token or not secret:
+    if not token:
         return None
+
+    secret = os.environ.get("SUPABASE_JWT_SECRET")
+    if secret:
+        try:
+            payload = pyjwt.decode(
+                token, secret, algorithms=["HS256"], audience="authenticated"
+            )
+            return payload.get("sub")
+        except pyjwt.InvalidSignatureError:
+            # Wrong verification method for this token — most likely this
+            # project has moved to JWT signing keys and SUPABASE_JWT_SECRET
+            # is stale. Fall through and try JWKS below instead of giving up.
+            pass
+        except pyjwt.PyJWTError as e:
+            log.warning("Supabase JWT (HS256) rejected: %s", e)
+            return None
+
     try:
+        jwk_client = _get_jwk_client()
+        if jwk_client is None:
+            if not secret:
+                log.warning(
+                    "No SUPABASE_JWT_SECRET and no SUPABASE_URL configured — "
+                    "cannot verify Supabase tokens at all."
+                )
+            return None
+        signing_key = jwk_client.get_signing_key_from_jwt(token)
         payload = pyjwt.decode(
-            token, secret, algorithms=["HS256"], audience="authenticated"
+            token,
+            signing_key.key,
+            algorithms=["ES256", "RS256"],
+            audience="authenticated",
         )
         return payload.get("sub")
-    except pyjwt.PyJWTError:
+    except pyjwt.PyJWTError as e:
+        log.warning("Supabase JWT (JWKS) rejected: %s", e)
         return None
 
 
@@ -244,6 +304,12 @@ def upload():
         ])
 
         return jsonify({"ok": True, "filename": file.filename, "chunks": len(chunks)})
+    except UnreadableFile as e:
+        # Content didn't match its claimed extension/MIME type (corrupted,
+        # renamed, or mismatched upload) — caught before it reaches a
+        # parser, a garbled decode, or a wasted Gemini call. A clean 422,
+        # not the generic 500 below.
+        return jsonify({"error": str(e)}), 422
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -334,25 +400,34 @@ def chat():
 
     def event_stream():
         full_text = ""
-        if first_chunk is not None and first_chunk.text:
-            full_text += first_chunk.text
-            yield f"data: {json.dumps({'delta': first_chunk.text})}\n\n"
         try:
+            if first_chunk is not None and first_chunk.text:
+                full_text += first_chunk.text
+                yield f"data: {json.dumps({'delta': first_chunk.text})}\n\n"
             for chunk in stream_iter:
                 if chunk.text:
                     full_text += chunk.text
                     yield f"data: {json.dumps({'delta': chunk.text})}\n\n"
+        except GeneratorExit:
+            # Client disconnected mid-stream (tab closed, network dropped).
+            # `finally` below still persists whatever text we'd generated so
+            # far — re-raise without trying to yield again, since yielding
+            # after GeneratorExit raises RuntimeError.
+            raise
         except Exception as e:
             # Already streaming — can't fall back to a JSON error response at
             # this point, so send an error event and let the frontend show
             # whatever text arrived plus this message.
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
-
-        # 5. Persist the *raw* user message and the model reply to history.
-        #    Storing the raw message (not the RAG-augmented prompt) keeps the
-        #    history clean for future turns.
-        db.add_message(session_id, "user", message)
-        db.add_message(session_id, "model", full_text, sources=sources)
+        finally:
+            # 5. Persist the *raw* user message and the model reply to
+            #    history — in `finally` so a chat turn the user actually
+            #    watched stream in is saved even if the connection drops
+            #    before the stream finishes, not just on a clean finish.
+            #    Storing the raw message (not the RAG-augmented prompt)
+            #    keeps the history clean for future turns.
+            db.add_message(session_id, "user", message)
+            db.add_message(session_id, "model", full_text, sources=sources)
 
         yield f"data: {json.dumps({'done': True, 'sources': sources})}\n\n"
 
