@@ -27,56 +27,61 @@ function addGuestSession(id, title) {
     saveGuestSessions(list);
 }
 
-// ── Sidebar: collapse (desktop) / drawer (mobile) ────────────────────────────
-const SIDEBAR_BREAKPOINT = 860;
+// ── Sidebar: collapsed rail (icon-only) vs expanded ──────────────────────────
+// A single .sidebar-collapsed class on .app drives both the desktop rail and
+// the mobile default state; on mobile, expanding becomes an overlay drawer
+// (see the media query in style.css) instead of squeezing page content.
 const SIDEBAR_COLLAPSED_KEY = 'doxa_sidebar_collapsed';
 
 function isMobileViewport() {
-    return window.innerWidth <= SIDEBAR_BREAKPOINT;
-}
-
-function applySidebarUi() {
-    const app = document.querySelector('.app');
-    const openBtn = document.getElementById('sidebarOpenBtn');
-    if (isMobileViewport()) {
-        app.classList.remove('sidebar-collapsed');
-        const isOpen = app.classList.contains('sidebar-mobile-open');
-        openBtn.classList.toggle('hidden', isOpen);
-    } else {
-        app.classList.remove('sidebar-mobile-open');
-        const isCollapsed = app.classList.contains('sidebar-collapsed');
-        openBtn.classList.toggle('hidden', !isCollapsed);
-    }
+    return window.innerWidth <= 860;
 }
 
 function toggleSidebar() {
     const app = document.querySelector('.app');
-    if (isMobileViewport()) {
-        app.classList.toggle('sidebar-mobile-open');
-    } else {
-        app.classList.toggle('sidebar-collapsed');
+    app.classList.toggle('sidebar-collapsed');
+    if (!isMobileViewport()) {
         localStorage.setItem(
             SIDEBAR_COLLAPSED_KEY,
             app.classList.contains('sidebar-collapsed') ? '1' : '0'
         );
     }
-    applySidebarUi();
 }
 
+// The logo doubles as the toggle when the rail is collapsed (nothing else up
+// there to click); once expanded it goes back to its normal "go home" job.
+function handleLogoClick() {
+    const app = document.querySelector('.app');
+    if (app.classList.contains('sidebar-collapsed')) {
+        toggleSidebar();
+    } else {
+        goHome();
+    }
+}
+
+function expandAndFocusSearch() {
+    const app = document.querySelector('.app');
+    app.classList.remove('sidebar-collapsed');
+    if (!isMobileViewport()) {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, '0');
+    }
+    setTimeout(() => document.getElementById('historySearch')?.focus(), 50);
+}
+
+// Collapses back to the rail — used after picking a chat / starting a new
+// one on mobile, and by the backdrop click.
 function closeSidebarMobile() {
-    document.querySelector('.app').classList.remove('sidebar-mobile-open');
-    applySidebarUi();
+    document.querySelector('.app').classList.add('sidebar-collapsed');
 }
 
 (function initSidebarUi() {
     const app = document.querySelector('.app');
-    if (!isMobileViewport() && localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1') {
+    if (isMobileViewport()) {
+        app.classList.add('sidebar-collapsed'); // mobile always starts on the rail
+    } else if (localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1') {
         app.classList.add('sidebar-collapsed');
     }
-    applySidebarUi();
 })();
-
-window.addEventListener('resize', applySidebarUi);
 
 // Attaches the Supabase auth token to API calls when logged in. Guests send
 // no Authorization header at all — the backend treats that as guest access.

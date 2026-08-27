@@ -52,121 +52,11 @@ body {
     padding: 16px 12px;
     gap: 4px;
     overflow: hidden;
-    transition: width 0.2s ease;
-}
-
-.sidebar-top {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-}
-
-.sidebar-top .logo {
-    flex: 1;
-    min-width: 0;
-    padding-bottom: 10px;
-}
-
-.sidebar-toggle {
-    flex-shrink: 0;
-    width: 34px;
-    height: 34px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: none;
-    border: none;
-    color: var(--text-muted);
-    cursor: pointer;
-    border-radius: 8px;
-    transition: background 0.15s, color 0.15s;
-}
-
-.sidebar-toggle:hover {
-    background: var(--hover);
-    color: var(--text);
-}
-
-/* Floating button that reopens a collapsed/closed sidebar */
-.sidebar-open-btn {
-    position: fixed;
-    top: 16px;
-    left: 16px;
-    z-index: 60;
-    width: 38px;
-    height: 38px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    color: var(--text-muted);
-    border-radius: 10px;
-    cursor: pointer;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
-    transition: background 0.15s, color 0.15s;
-}
-
-.sidebar-open-btn:hover {
-    background: var(--hover);
-    color: var(--text);
-}
-
-.sidebar-open-btn.hidden {
-    display: none;
-}
-
-.sidebar-backdrop {
-    display: none;
-}
-
-/* Search box */
-.search-box {
-    padding: 2px 2px 6px;
-}
-
-.search-box input {
-    width: 100%;
-    background: var(--surface2);
-    border: 1px solid var(--border);
-    color: var(--text);
-    font-size: 0.8rem;
-    padding: 7px 10px;
-    border-radius: 8px;
-    font-family: inherit;
-}
-
-.search-box input:focus {
-    outline: none;
-    border-color: var(--accent);
-}
-
-.search-box input::placeholder {
-    color: var(--text-muted);
-}
-
-.history-group-label {
-    font-size: 0.68rem;
-    font-weight: 600;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
-    color: var(--text-muted);
-    padding: 12px 12px 4px;
-    opacity: 0.55;
-}
-
-.history-group-label:first-child {
-    padding-top: 2px;
-}
-
-.history-empty {
-    padding: 8px 12px;
-    font-size: 0.78rem;
-    color: var(--text-muted);
-    opacity: 0.5;
+    transition: width 0.2s ease, padding 0.2s ease;
 }
 
 .logo {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -196,6 +86,35 @@ body {
     background: linear-gradient(135deg, #fff 40%, var(--accent));
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sidebar-toggle {
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    border-radius: 8px;
+    transition: background 0.15s, color 0.15s;
+}
+
+.sidebar-toggle:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+}
+
+.sidebar-backdrop {
+    display: none;
 }
 
 /* Nav items */
@@ -226,14 +145,46 @@ body {
 .nav-item .nav-icon {
     font-size: 1rem;
     width: 20px;
-    text-align: center;
     flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
 }
 
 .nav-item .nav-label {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* Search / chats icons — collapsed rail only, mirror the search box + history
+   list that are already visible when the sidebar is expanded */
+.nav-item-collapsed-only {
+    display: none;
+}
+
+.search-box {
+    padding: 2px 2px 6px;
+}
+
+.search-box input {
+    width: 100%;
+    background: var(--surface2, rgba(255, 255, 255, 0.05));
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 0.8rem;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-family: inherit;
+}
+
+.search-box input:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.search-box input::placeholder {
+    color: var(--text-muted);
 }
 
 .section-label {
@@ -328,6 +279,27 @@ body {
 .history-item .h-action:hover {
     opacity: 1;
     background: rgba(255, 255, 255, 0.08);
+}
+
+.history-group-label {
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    padding: 12px 12px 4px;
+    opacity: 0.55;
+}
+
+.history-group-label:first-child {
+    padding-top: 2px;
+}
+
+.history-empty {
+    padding: 8px 12px;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    opacity: 0.5;
 }
 
 /* Profile */
@@ -953,24 +925,26 @@ body {
     }
 }
 
-/* ─── Sidebar: collapsed (desktop icon rail) ────────────────────────────
-   Toggled via .sidebar-collapsed on .app. Persisted in localStorage. */
+/* ─── Sidebar: collapsed rail ────────────────────────────────────────────
+   .sidebar-collapsed on .app narrows the sidebar to an icon-only rail
+   (logo/toggle, new chat, search, chats), same as ChatGPT/Gemini's closed
+   state. On desktop the preference persists via localStorage; on mobile it
+   is the always-visible default and expanding becomes an overlay drawer
+   (see the media query below). */
 .app.sidebar-collapsed .sidebar {
-    width: 68px;
-    padding: 16px 10px;
-}
-
-.app.sidebar-collapsed .sidebar-top {
-    flex-direction: column;
-    gap: 6px;
+    width: 72px;
+    padding: 16px 8px;
+    align-items: center;
 }
 
 .app.sidebar-collapsed .logo {
     justify-content: center;
-    padding: 6px 0 4px;
+    padding: 8px 0;
+    width: 44px;
 }
 
 .app.sidebar-collapsed .logo-text,
+.app.sidebar-collapsed .sidebar-toggle,
 .app.sidebar-collapsed .nav-item .nav-label,
 .app.sidebar-collapsed .search-box,
 .app.sidebar-collapsed .section-label,
@@ -981,66 +955,114 @@ body {
 
 .app.sidebar-collapsed .nav-item {
     justify-content: center;
+    width: 44px;
     padding: 10px 0;
+}
+
+.app.sidebar-collapsed .nav-item-collapsed-only {
+    display: flex;
 }
 
 .app.sidebar-collapsed .profile-card {
     justify-content: center;
     padding: 10px 0;
+    width: 44px;
 }
 
-.app.sidebar-collapsed .sidebar-toggle {
-    transform: rotate(180deg);
-}
-
-/* ─── Sidebar: mobile off-canvas drawer ──────────────────────────────── */
+/* ─── Sidebar: mobile ─────────────────────────────────────────────────── */
 @media (max-width: 860px) {
+
+    /* Collapsed (rail) is the default on mobile — narrow enough to sit
+       inline without covering content, same as the reference screenshot. */
     .sidebar {
+        width: 72px;
+        padding: 16px 8px;
+        align-items: center;
+    }
+
+    .logo {
+        justify-content: center;
+        padding: 8px 0;
+        width: 44px;
+    }
+
+    .logo-text,
+    .sidebar-toggle,
+    .nav-item .nav-label,
+    .search-box,
+    .section-label,
+    .history-list,
+    .profile-info {
+        display: none;
+    }
+
+    .nav-item {
+        justify-content: center;
+        width: 44px;
+        padding: 10px 0;
+    }
+
+    .nav-item-collapsed-only {
+        display: flex;
+    }
+
+    .profile-card {
+        justify-content: center;
+        padding: 10px 0;
+        width: 44px;
+    }
+
+    /* Expanding (removing .sidebar-collapsed) turns it into an overlay
+       drawer instead of squeezing the page content on a narrow screen. */
+    .app:not(.sidebar-collapsed) .sidebar {
         position: fixed;
         top: 0;
         left: 0;
         bottom: 0;
         z-index: 100;
-        transform: translateX(-100%);
-        transition: transform 0.25s ease;
+        width: min(280px, 82vw);
+        padding: 16px 12px;
+        align-items: stretch;
         box-shadow: 0 0 40px rgba(0, 0, 0, 0.5);
     }
 
-    .app.sidebar-mobile-open .sidebar {
-        transform: translateX(0);
+    .app:not(.sidebar-collapsed) .logo {
+        justify-content: flex-start;
+        padding: 10px 12px 18px;
+        width: auto;
     }
 
-    .sidebar-backdrop {
+    .app:not(.sidebar-collapsed) .logo-text,
+    .app:not(.sidebar-collapsed) .sidebar-toggle,
+    .app:not(.sidebar-collapsed) .nav-item .nav-label,
+    .app:not(.sidebar-collapsed) .search-box,
+    .app:not(.sidebar-collapsed) .section-label,
+    .app:not(.sidebar-collapsed) .history-list,
+    .app:not(.sidebar-collapsed) .profile-info {
+        display: revert;
+    }
+
+    .app:not(.sidebar-collapsed) .nav-item {
+        justify-content: flex-start;
+        width: auto;
+        padding: 10px 12px;
+    }
+
+    .app:not(.sidebar-collapsed) .nav-item-collapsed-only {
+        display: none;
+    }
+
+    .app:not(.sidebar-collapsed) .profile-card {
+        justify-content: flex-start;
+        padding: 10px 12px;
+        width: auto;
+    }
+
+    .app:not(.sidebar-collapsed) .sidebar-backdrop {
+        display: block;
         position: fixed;
         inset: 0;
         background: rgba(0, 0, 0, 0.55);
         z-index: 90;
-    }
-
-    .app.sidebar-mobile-open .sidebar-backdrop {
-        display: block;
-    }
-
-    /* Collapsed-rail styling never applies on mobile — it's drawer or nothing */
-    .app.sidebar-collapsed .sidebar {
-        width: var(--sidebar-w);
-        padding: 16px 12px;
-    }
-
-    .app.sidebar-collapsed .logo-text,
-    .app.sidebar-collapsed .nav-item .nav-label,
-    .app.sidebar-collapsed .search-box,
-    .app.sidebar-collapsed .section-label,
-    .app.sidebar-collapsed .history-list,
-    .app.sidebar-collapsed .profile-info {
-        display: revert;
-    }
-
-    .app.sidebar-collapsed .sidebar-top {
-        flex-direction: row;
-    }
-
-    .app.sidebar-collapsed .sidebar-toggle {
-        transform: none;
     }
 }
