@@ -120,10 +120,15 @@ def get_current_user_id():
                 token, secret, algorithms=["HS256"], audience="authenticated"
             )
             return payload.get("sub")
-        except pyjwt.InvalidSignatureError:
-            # Wrong verification method for this token — most likely this
-            # project has moved to JWT signing keys and SUPABASE_JWT_SECRET
-            # is stale. Fall through and try JWKS below instead of giving up.
+        except (pyjwt.InvalidSignatureError, pyjwt.InvalidAlgorithmError):
+            # Wrong verification method for this token. InvalidSignatureError
+            # is the "secret doesn't match" case; InvalidAlgorithmError is
+            # what PyJWT actually raises when the token's own header says
+            # "alg": "ES256" (or similar) and we only allowed HS256 here —
+            # which is exactly what happens once a Supabase project has
+            # moved to JWT signing keys. Either way, this SUPABASE_JWT_SECRET
+            # path was simply the wrong tool for this token — fall through
+            # and try JWKS below instead of giving up.
             pass
         except pyjwt.PyJWTError as e:
             log.warning("Supabase JWT (HS256) rejected: %s", e)
