@@ -16,6 +16,14 @@ create table if not exists sessions (
     created_at timestamptz not null default now()
 );
 
+-- ─── Migration safety net ─────────────────────────────────────────────────
+-- If "sessions" already existed from before accounts were added, the
+-- CREATE TABLE IF NOT EXISTS above is a no-op and user_id is never added.
+-- This runs unconditionally right after, so user_id is guaranteed to exist
+-- before anything below (including the index at the bottom) references it —
+-- on a fresh database this is just a harmless no-op.
+alter table sessions add column if not exists user_id uuid references auth.users(id) on delete cascade;
+
 create table if not exists documents (
     id uuid primary key default gen_random_uuid(),
     session_id uuid not null references sessions(id) on delete cascade,
@@ -52,7 +60,3 @@ create index if not exists chunks_session_idx on chunks (session_id);
 create index if not exists messages_session_idx on messages (session_id);
 create index if not exists documents_session_idx on documents (session_id);
 create index if not exists sessions_user_idx on sessions (user_id);
-
--- ─── Migration (run this if "sessions" already exists from before accounts
---     were added — CREATE TABLE IF NOT EXISTS above won't alter it) ───────
-alter table sessions add column if not exists user_id uuid references auth.users(id) on delete cascade;

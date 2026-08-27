@@ -15,8 +15,22 @@ from ingestion import extract_text
 from chunking import chunk_pages
 from embeddings import embed_texts, embed_query
 from retry import call_with_retry, start_stream_with_retry
+from ratelimit import is_rate_limited, client_key
 
 app = Flask(__name__)
+
+# Hard cap on request body size (uploads). Without this, a huge file read
+# via file.read() can exhaust memory/time on a serverless function before
+# any of our own validation ever runs. 20 MB covers real documents/images
+# with headroom; raise if you expect larger files.
+app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
+
+# Rate limits — see ratelimit.py for the in-memory/serverless caveat.
+# Chat hits the Gemini generation API (cost per call); upload hits both
+# Gemini (for images) and embeddings, and reads a full file into memory —
+# both are worth throttling more than a typical read-only endpoint.
+CHAT_RATE_LIMIT   = (20, 300)   # 20 requests / 5 minutes
+UPLOAD_RATE_LIMIT = (10, 300)   # 10 uploads / 5 minutes
 
 
 # Catch-all: without this, an unhandled exception in any route falls through
@@ -26,6 +40,11 @@ app = Flask(__name__)
 @app.errorhandler(Exception)
 def handle_error(e):
     if isinstance(e, HTTPException):
+        # 413 (Request Entity Too Large) comes from MAX_CONTENT_LENGTH above
+        # firing before our own code ever sees the request — give it a
+        # clearer message than Werkzeug's default.
+        if e.code == 413:
+            return jsonify({"error": "File is too large (20 MB limit)."}), 413
         return jsonify({"error": e.description}), e.code
     traceback.print_exc()
     return jsonify({"error": str(e) or e.__class__.__name__}), 500
@@ -171,6 +190,14 @@ def upload():
     if denied:
         return denied
 
+    key = client_key(request, get_current_user_id())
+    limit, window = UPLOAD_RATE_LIMIT
+    if is_rate_limited(key, limit, window):
+        return jsonify({
+            "error": f"Too many uploads — limit is {limit} per "
+                     f"{window // 60} minutes. Please wait and try again."
+        }), 429
+
     try:
         client = get_client()
         file_bytes = file.read()
@@ -210,6 +237,14 @@ def chat():
     denied = authorize_session(session_id)
     if denied:
         return denied
+
+    key = client_key(request, get_current_user_id())
+    limit, window = CHAT_RATE_LIMIT
+    if is_rate_limited(key, limit, window):
+        return jsonify({
+            "error": f"Too many messages — limit is {limit} per "
+                     f"{window // 60} minutes. Please wait and try again."
+        }), 429
 
     try:
         client = get_client()
