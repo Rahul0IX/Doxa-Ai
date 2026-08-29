@@ -21,6 +21,13 @@ def embed_texts(client, texts, task_type="RETRIEVAL_DOCUMENT"):
     batch_size = 32
     for i in range(0, len(texts), batch_size):
         batch = texts[i:i + batch_size]
+        # max_retries=2 here, not the default 3: with retry.py now honoring
+        # Google's suggested ~18-20s retryDelay on a 429 instead of a short
+        # fixed backoff, 3 retries could alone consume up to 60s — this
+        # function's entire Vercel time budget — before even reaching the
+        # embedding calls that would actually make progress. A large
+        # document loops through several of these batches; each one needs
+        # to leave room for the others plus its own real call latency.
         result = call_with_retry(lambda: client.models.embed_content(
             model=EMBED_MODEL,
             contents=batch,
@@ -28,7 +35,7 @@ def embed_texts(client, texts, task_type="RETRIEVAL_DOCUMENT"):
                 task_type=task_type,
                 output_dimensionality=EMBED_DIMENSIONS,
             ),
-        ))
+        ), max_retries=2)
         all_vectors.extend([e.values for e in result.embeddings])
     return all_vectors
 

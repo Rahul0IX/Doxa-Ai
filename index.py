@@ -396,6 +396,23 @@ def upload_process():
         # not the generic 500 below.
         return jsonify({"error": str(e)}), 422
     except Exception as e:
+        if "RESOURCE_EXHAUSTED" in str(e) or "429" in str(e):
+            # str(e) here is the raw Gemini API error — a wall of nested
+            # JSON (quota metric names, retry links, etc.) that's genuinely
+            # unreadable in a chat bubble. The full detail still goes to
+            # the server logs (print below) for anyone actually debugging
+            # this; the user gets a plain explanation of what happened and
+            # what to do about it instead.
+            print(f"Gemini quota exhausted during upload processing: {e}")
+            return jsonify({
+                "error": "The Gemini API's rate limit was hit while processing this "
+                         "file (the free tier allows a limited number of requests per "
+                         "minute). This can happen with larger documents, or after "
+                         "several upload attempts in quick succession. Please wait "
+                         "about a minute and try again — or, if this keeps happening, "
+                         "the project's Gemini API key may need billing enabled for "
+                         "higher limits."
+            }), 429
         return jsonify({"error": str(e)}), 500
     finally:
         # The raw file only ever existed to get processed into chunks —
@@ -505,6 +522,19 @@ def chat():
         stream_iter, first_chunk = start_stream_with_retry(make_iterator)
 
     except Exception as e:
+        if "RESOURCE_EXHAUSTED" in str(e) or "429" in str(e):
+            # See the matching comment in upload_process() — same reasoning,
+            # same fix: Gemini's raw 429 body is unreadable in a chat
+            # bubble, so give a plain explanation instead. Full detail
+            # still goes to the server logs for debugging.
+            print(f"Gemini quota exhausted during chat: {e}")
+            return jsonify({
+                "error": "The Gemini API's rate limit was hit (the free tier allows "
+                         "a limited number of requests per minute). Please wait about "
+                         "a minute and try again — or, if this keeps happening, the "
+                         "project's Gemini API key may need billing enabled for "
+                         "higher limits."
+            }), 429
         return jsonify({"error": str(e)}), 500
 
     def event_stream():
