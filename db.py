@@ -261,6 +261,32 @@ def add_document(session_id, filename, mime_type):
         put_conn(conn)
 
 
+def get_document_session_id(document_id):
+    """Looks up which session a document belongs to, so a delete route can
+    run authorize_session() against the right session before touching it —
+    the document id alone isn't proof of access."""
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("select session_id from documents where id=%s", (document_id,))
+            row = cur.fetchone()
+            return row[0] if row else None
+    finally:
+        put_conn(conn)
+
+
+def delete_document(document_id):
+    """Deletes the document row; its chunks cascade-delete with it
+    (chunks.document_id references documents(id) on delete cascade)."""
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("delete from documents where id=%s", (document_id,))
+            conn.commit()
+    finally:
+        put_conn(conn)
+
+
 # ---------------------------------------------------------------------------
 # Chunks
 # ---------------------------------------------------------------------------

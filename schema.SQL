@@ -83,3 +83,56 @@ alter table sessions  enable row level security;
 alter table documents enable row level security;
 alter table chunks    enable row level security;
 alter table messages  enable row level security;
+
+-- ─── Direct-to-storage uploads ───────────────────────────────────────────
+-- Vercel serverless functions hard-cap request bodies at 4.5 MB — a fixed
+-- platform limit that this app's own MAX_CONTENT_LENGTH setting in
+-- index.py cannot raise. To support real documents past that size, the
+-- browser uploads straight to this bucket with the public anon key, and
+-- the backend (/api/upload/process in index.py) fetches the bytes itself
+-- afterward using the service_role key — which has no such limit, since
+-- that's an outbound request from our own function, not an inbound one.
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('session-uploads', 'session-uploads', false, 20971520) -- 20 MB
+on conflict (id) do update set file_size_limit = excluded.file_size_limit;
+
+-- Ownership check for the policy below, exposed as a SECURITY DEFINER
+-- function rather than letting the storage policy query "sessions"
+-- directly: RLS on "sessions" (enabled above) denies the anon/authenticated
+-- roles from reading that table at all — which is exactly what we want. A
+-- SECURITY DEFINER function runs with the privileges of the function's
+-- *owner*, not the caller, so it can still check ownership internally
+-- without reopening direct table access to the browser the way a plain
+-- policy subquery would.
+create or replace function public.session_is_accessible(p_session_id uuid)
+returns boolean
+language sql
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from sessions s
+    where s.id = p_session_id
+      and (s.user_id is null or s.user_id = auth.uid())
+  );
+$$;
+
+revoke all on function public.session_is_accessible(uuid) from public;
+grant execute on function public.session_is_accessible(uuid) to anon, authenticated;
+
+-- Browsers may only INSERT, and only into a "<session_id>/..." path whose
+-- session_is_accessible() check passes — the same guest-or-owner rule
+-- authorize_session() already enforces in index.py for every other
+-- session-scoped route, applied here at the storage layer since this
+-- upload step bypasses index.py entirely. No SELECT/UPDATE/DELETE policy
+-- is defined for anon/authenticated, so nobody can read a file back out of
+-- the bucket directly through the client — only the backend's
+-- service_role key can, which bypasses storage RLS the same way the
+-- direct Postgres connection bypasses table RLS above.
+create policy "session_uploads_insert"
+on storage.objects for insert
+to public
+with check (
+  bucket_id = 'session-uploads'
+  and public.session_is_accessible(((storage.foldername(name))[1])::uuid)
+);

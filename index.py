@@ -2,6 +2,7 @@ import os
 import json
 import logging
 import traceback
+import requests
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -22,11 +23,24 @@ from ratelimit import is_rate_limited, client_key
 
 app = Flask(__name__)
 
-# Hard cap on request body size (uploads). Without this, a huge file read
-# via file.read() can exhaust memory/time on a serverless function before
-# any of our own validation ever runs. 20 MB covers real documents/images
-# with headroom; raise if you expect larger files.
-app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
+# Hard cap on request body size (uploads). This exists as defense-in-depth
+# (so a huge file read via file.read() can't exhaust memory/time before our
+# own validation runs) but is NOT the real ceiling in production: Vercel's
+# serverless functions reject any request body over 4.5 MB at the platform
+# level (413: FUNCTION_PAYLOAD_TOO_LARGE) before this Flask app — or this
+# setting — ever sees the request. That platform limit can't be raised via
+# vercel.json or any app config; it's fixed for this hosting model. We set
+# this to match it (with a little headroom below 4.5 MB for multipart
+# overhead) so that IF this app is ever run somewhere without that
+# platform ceiling, behavior stays consistent — and so the error message
+# below reflects the limit that will actually be hit, not a fictional one.
+# Hard cap on request body size. This still guards ordinary JSON routes
+# (defense-in-depth against a huge/malformed body before our own code runs)
+# but no longer gates file uploads — see /api/upload/process below for why.
+# Vercel's platform-level 4.5 MB cap on function request bodies applies
+# regardless of this setting anyway, so raising this further wouldn't have
+# helped file uploads even before that change.
+app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024
 
 # Rate limits — see ratelimit.py for the in-memory/serverless caveat.
 # Chat hits the Gemini generation API (cost per call); upload hits both
@@ -45,9 +59,12 @@ def handle_error(e):
     if isinstance(e, HTTPException):
         # 413 (Request Entity Too Large) comes from MAX_CONTENT_LENGTH above
         # firing before our own code ever sees the request — give it a
-        # clearer message than Werkzeug's default.
+        # clearer message than Werkzeug's default. In production this same
+        # 413 usually comes from Vercel's own platform-level 4.5 MB cap
+        # instead (which fires even earlier, before Flask is invoked at
+        # all) — either way, the file was too big, so the message holds.
         if e.code == 413:
-            return jsonify({"error": "File is too large (20 MB limit)."}), 413
+            return jsonify({"error": "File is too large — please stay under 4 MB."}), 413
         return jsonify({"error": e.description}), e.code
     traceback.print_exc()
     return jsonify({"error": str(e) or e.__class__.__name__}), 500
@@ -268,16 +285,75 @@ def session_delete(session_id):
 
 # ── Upload / ingest ───────────────────────────────────────────────────────────
 
-@app.route("/api/upload", methods=["POST"])
-def upload():
-    session_id = request.form.get("session_id")
-    file = request.files.get("file")
-    if not session_id or not file:
-        return jsonify({"error": "session_id and file are required"}), 400
+UPLOAD_BUCKET = "session-uploads"
+
+
+def _storage_headers():
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    if not key:
+        raise RuntimeError(
+            "SUPABASE_SERVICE_ROLE_KEY is not configured — required to fetch "
+            "uploaded files back out of Supabase Storage server-side."
+        )
+    return {"Authorization": f"Bearer {key}", "apikey": key}
+
+
+def _download_from_storage(bucket, path):
+    supabase_url = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    resp = requests.get(
+        f"{supabase_url}/storage/v1/object/{bucket}/{path}",
+        headers=_storage_headers(),
+        timeout=30,
+    )
+    resp.raise_for_status()
+    return resp.content
+
+
+def _delete_from_storage(bucket, path):
+    supabase_url = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    try:
+        requests.delete(
+            f"{supabase_url}/storage/v1/object/{bucket}/{path}",
+            headers=_storage_headers(),
+            timeout=10,
+        )
+    except (requests.RequestException, RuntimeError) as e:
+        # Non-fatal — the file has already been processed into chunks by the
+        # time this runs; a leftover object in Storage is a cleanup nicety,
+        # not a correctness issue, so this never fails the request.
+        log.warning("Failed to delete storage object %s/%s: %s", bucket, path, e)
+
+
+@app.route("/api/upload/process", methods=["POST"])
+def upload_process():
+    """
+    The browser has already uploaded the raw file straight to Supabase
+    Storage (bypassing this backend entirely — see app.js) because Vercel
+    serverless functions hard-cap request bodies at 4.5 MB, a platform
+    limit that can't be configured around. This endpoint receives a small
+    JSON pointer to where that file landed, fetches it server-side (no
+    size limit on our own outbound requests), and runs the same
+    extract -> chunk -> embed -> store pipeline the old multipart
+    /api/upload route used to run directly on the request body.
+    """
+    body = request.get_json(silent=True) or {}
+    session_id = body.get("session_id")
+    storage_path = body.get("storage_path")
+    filename = body.get("filename")
+    mime_type = body.get("mime_type")
+    if not session_id or not storage_path or not filename:
+        return jsonify({"error": "session_id, storage_path and filename are required"}), 400
 
     denied = authorize_session(session_id)
     if denied:
         return denied
+
+    # The storage RLS policy (see schema.SQL) already namespaces uploads
+    # under "<session_id>/...". Checking it again here means a forged path
+    # can't be used to make this endpoint fetch and ingest some other
+    # session's file out of the shared bucket.
+    if not storage_path.startswith(f"{session_id}/"):
+        return jsonify({"error": "storage_path does not match session_id"}), 400
 
     key = client_key(request, get_current_user_id())
     limit, window = UPLOAD_RATE_LIMIT
@@ -288,13 +364,17 @@ def upload():
         }), 429
 
     try:
-        client = get_client()
-        file_bytes = file.read()
+        file_bytes = _download_from_storage(UPLOAD_BUCKET, storage_path)
+    except (requests.RequestException, RuntimeError) as e:
+        return jsonify({"error": f"Could not fetch uploaded file: {e}"}), 502
 
-        pages = extract_text(client, file.filename, file.mimetype, file_bytes)
+    try:
+        client = get_client()
+
+        pages = extract_text(client, filename, mime_type, file_bytes)
         if not pages:
             return jsonify({
-                "error": f"Couldn't extract readable text from {file.filename}. "
+                "error": f"Couldn't extract readable text from {filename}. "
                          f"It may be a scanned/image-only PDF or an unsupported "
                          f"format."
             }), 422
@@ -302,13 +382,13 @@ def upload():
         chunks = chunk_pages(pages)
         vectors = embed_texts(client, [c["content"] for c in chunks])
 
-        doc_id = db.add_document(session_id, file.filename, file.mimetype)
+        doc_id = db.add_document(session_id, filename, mime_type)
         db.add_chunks(doc_id, session_id, [
             {"content": c["content"], "page_number": c["page_number"], "embedding": v}
             for c, v in zip(chunks, vectors)
         ])
 
-        return jsonify({"ok": True, "filename": file.filename, "chunks": len(chunks)})
+        return jsonify({"ok": True, "filename": filename, "chunks": len(chunks), "document_id": str(doc_id)})
     except UnreadableFile as e:
         # Content didn't match its claimed extension/MIME type (corrupted,
         # renamed, or mismatched upload) — caught before it reaches a
@@ -317,6 +397,30 @@ def upload():
         return jsonify({"error": str(e)}), 422
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+    finally:
+        # The raw file only ever existed to get processed into chunks —
+        # no reason to keep a second copy sitting in Storage afterward,
+        # win or lose.
+        _delete_from_storage(UPLOAD_BUCKET, storage_path)
+
+
+@app.route("/api/documents/<document_id>", methods=["DELETE"])
+def document_delete(document_id):
+    """
+    Files now start uploading and get ingested as soon as they're attached
+    (see app.js), not only once Send is clicked — so removing the file
+    pill before sending has to actually undo the ingestion server-side,
+    not just clear the UI, or the session's RAG context would keep using
+    content the user believed they'd removed.
+    """
+    session_id = db.get_document_session_id(document_id)
+    if not session_id:
+        return jsonify({"error": "Document not found"}), 404
+    denied = authorize_session(session_id)
+    if denied:
+        return denied
+    db.delete_document(document_id)
+    return jsonify({"ok": True})
 
 
 # ── Chat (retrieve + generate) ────────────────────────────────────────────────

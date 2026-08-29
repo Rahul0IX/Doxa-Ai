@@ -2,6 +2,8 @@
 let activeSessionId = null;   // UUID from server
 let persistedFile = null;   // {name} for doc pill display
 let fileUploaded = false;  // has the file been uploaded for this session?
+let stagedDocumentId = null; // document_id once the attached file finishes processing — needed to undo ingestion if removed before Send
+let fileUploadToken = 0;    // bumped on every new selection/removal so a stale in-flight upload can tell it's been superseded
 let sessionsCache = [];     // [{id, title, created_at}] — logged-in users only
 let sessionDocs = [];     // filenames of every doc uploaded in this session
 let currentUser = null;   // {id, email} when logged in, else null
@@ -471,28 +473,27 @@ async function deleteSession(id) {
 
 // ── Navigation ──────────────────────────────────────────────────────────────
 function goHome() {
+    clearFile(); // undo any uploaded-but-unsent file before abandoning this session
     activeSessionId = null;
-    persistedFile = null;
-    fileUploaded = false;
     sessionDocs = [];
     document.getElementById('messages').innerHTML = '';
     show('welcomeScreen');
     hide('chatScreen');
     setNavActive('navNewChat');
-    clearFile();
     renderHistory();
     if (isMobileViewport()) closeSidebarMobile();
 }
 
 async function loadSession(id) {
     try {
+        clearFile(); // undo any uploaded-but-unsent file in the session we're leaving
         const res = await authedFetch(`/api/sessions/${id}`);
         if (!res.ok) throw new Error('Failed to load session');
         const data = await res.json();
 
         activeSessionId = id;
-        persistedFile = null;
-        fileUploaded = false;
+        // persistedFile/fileUploaded were already reset by clearFile() above;
+        // re-set below only if this (newly loaded) session actually has docs.
 
         document.getElementById('messages').innerHTML = '';
         (data.messages || []).forEach(m =>
@@ -528,27 +529,145 @@ function triggerFileInput() {
     document.getElementById('fileInput').click();
 }
 
+// Files upload straight from the browser to Supabase Storage (see
+// uploadStagedFile() below) rather than through this Flask backend —
+// that's what lets us support real documents past Vercel's 4.5 MB
+// function-body limit. This ceiling instead mirrors the Storage bucket's
+// own file_size_limit (see schema.SQL); it's checked here too so an
+// oversized file is rejected immediately at file-select time.
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+// Creates the session up front if one doesn't exist yet. Needed as soon as
+// a file is attached — not just once Send is clicked — since uploads are
+// namespaced under "<session_id>/..." (see the storage RLS policy in
+// schema.SQL). sendMessage() also calls this for the plain-text, no-file
+// case, where it's a no-op if a file already created the session.
+async function ensureSession(fallbackTitle) {
+    if (activeSessionId) return activeSessionId;
+    const title = (fallbackTitle || 'New Chat').slice(0, 48);
+    const res = await authedFetch('/api/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const session = await res.json();
+    activeSessionId = session.id;
+    document.getElementById('chatHeaderTitle').textContent = session.title;
+    if (!currentUser) addGuestSession(session.id, session.title);
+    await loadSessions(); // refresh sidebar
+    return activeSessionId;
+}
+
 function onFileSelected() {
     const fi = document.getElementById('fileInput');
     const f = fi.files[0];
     if (!f) return;
+    if (f.size > MAX_UPLOAD_BYTES) {
+        // alert(), not appendBubble() — this can be picked from the welcome
+        // screen too, before #messages is ever shown, where a bubble would
+        // be silently invisible.
+        alert(`"${f.name}" is ${(f.size / (1024 * 1024)).toFixed(1)} MB — please use a file under 20 MB.`);
+        fi.value = '';
+        return;
+    }
     document.getElementById('filePillName').textContent = f.name;
     document.getElementById('filePill').classList.add('show');
-    // New file selected — mark as not yet uploaded
     fileUploaded = false;
+    stagedDocumentId = null;
     setFilePillState('staged');
+    // Start uploading right away, like Gemini/ChatGPT — no need to wait
+    // for Send. sendMessage() just checks whether this has finished by
+    // the time Send is actually pressed.
+    uploadStagedFile(f);
 }
 
-// Drives the three visible states of the "staged" file pill so it's never
+// Uploads and ingests the attached file immediately on selection, driving
+// the pill through staged -> uploading -> uploaded/failed, and disabling
+// Send until it resolves. `myToken` snapshots fileUploadToken at the
+// moment this file was picked — if the user removes or replaces the file
+// before this finishes, fileUploadToken has since moved on, and this
+// (now-stale) result is safely ignored instead of clobbering whatever the
+// user is looking at now.
+async function uploadStagedFile(file) {
+    const myToken = ++fileUploadToken;
+    setFilePillState('uploading');
+    document.getElementById('sendBtn').disabled = true;
+
+    if (!supabaseClient) {
+        if (myToken === fileUploadToken) {
+            setFilePillState('failed');
+            document.getElementById('sendBtn').disabled = false;
+            appendBubble('❌ File uploads require Supabase to be configured.', 'ai');
+        }
+        return;
+    }
+
+    try {
+        await ensureSession(file.name);
+        if (myToken !== fileUploadToken) return; // superseded while creating the session
+
+        // Files go straight from the browser to Supabase Storage — Vercel
+        // serverless functions hard-cap request bodies at 4.5 MB (a
+        // platform limit our own MAX_CONTENT_LENGTH can't raise), so
+        // anything past a trivial size has to skip our backend for this
+        // step entirely. The backend only receives a small JSON pointer
+        // afterward (/api/upload/process) and fetches the bytes itself,
+        // with no such limit on that outbound call.
+        const ext = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.')) : '';
+        const storagePath = `${activeSessionId}/${crypto.randomUUID()}${ext}`;
+        const { error: uploadErr } = await supabaseClient.storage
+            .from('session-uploads')
+            .upload(storagePath, file, { contentType: file.type || 'application/octet-stream' });
+        if (uploadErr) throw new Error(uploadErr.message);
+        if (myToken !== fileUploadToken) return; // superseded mid-upload
+
+        const res = await authedFetch('/api/upload/process', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                session_id: activeSessionId,
+                storage_path: storagePath,
+                filename: file.name,
+                mime_type: file.type,
+            }),
+        });
+        if (!res.ok) {
+            const d = await res.json().catch(() => ({}));
+            throw new Error(d.error || res.statusText);
+        }
+        const data = await res.json();
+        if (myToken !== fileUploadToken) return; // superseded while processing
+
+        persistedFile = { name: file.name };
+        stagedDocumentId = data.document_id || null;
+        fileUploaded = true;
+        sessionDocs.push(file.name);
+        setFilePillState('uploaded');
+        updateDocPill();
+    } catch (err) {
+        if (myToken === fileUploadToken) {
+            setFilePillState('failed');
+            appendBubble('❌ Upload failed: ' + err.message, 'ai');
+        }
+    } finally {
+        if (myToken === fileUploadToken) {
+            document.getElementById('sendBtn').disabled = false;
+        }
+    }
+}
+
+// Drives the visible states of the attached-file pill so it's never
 // ambiguous whether a file has actually reached the server yet:
-//   staged    — picked locally, upload happens when you hit Send
-//   uploading — request in flight (shown briefly while /api/upload runs)
-//   uploaded  — confirmed attached to the session
+//   staged    — picked locally, upload about to start
+//   uploading — upload/ingest request in flight
+//   uploaded  — confirmed attached to the session, ready to send
+//   failed    — upload or processing errored; remove (✕) and retry
 function setFilePillState(state) {
     const pill = document.getElementById('filePill');
     const icon = document.getElementById('filePillIcon');
     const remove = document.getElementById('filePillRemove');
-    pill.classList.remove('file-pill-staged', 'file-pill-uploading', 'file-pill-uploaded');
+    pill.classList.remove('file-pill-staged', 'file-pill-uploading', 'file-pill-uploaded', 'file-pill-failed');
     pill.classList.add(`file-pill-${state}`);
     if (state === 'staged') {
         icon.textContent = '📎';
@@ -560,13 +679,49 @@ function setFilePillState(state) {
     } else if (state === 'uploaded') {
         icon.textContent = '✓';
         remove.style.display = '';
+    } else if (state === 'failed') {
+        icon.textContent = '⚠';
+        remove.style.display = '';
     }
 }
 
+// User actively removing a staged/uploaded/failed file via "✕". Unlike
+// resetFileInputUI() (used after a successful send), this has to assume
+// the file may have *already* finished uploading and being ingested into
+// the session's RAG context — so it also undoes that server-side, or the
+// session would keep using content the user believed they'd removed.
 function clearFile() {
+    // Snapshot before any resets below, so this stays correct regardless
+    // of what runs after clearFile() returns.
+    const docToDelete = fileUploaded ? stagedDocumentId : null;
+
+    fileUploadToken++; // invalidate any upload still in flight for this file
     document.getElementById('fileInput').value = '';
     document.getElementById('filePill').classList.remove('show');
     document.getElementById('filePillName').textContent = '';
+    document.getElementById('sendBtn').disabled = false;
+    fileUploaded = false;
+    stagedDocumentId = null;
+    persistedFile = null;
+
+    if (docToDelete) {
+        authedFetch(`/api/documents/${docToDelete}`, { method: 'DELETE' }).catch(() => {
+            // Best-effort — nothing useful to show the user for a cleanup
+            // call after they've already moved on from this file.
+        });
+    }
+}
+
+// Resets the file-pill UI after a successful send. No server call — the
+// file is now legitimately part of the message that was just sent, unlike
+// clearFile() above, which is the user actively removing it beforehand.
+function resetFileInputUI() {
+    document.getElementById('fileInput').value = '';
+    document.getElementById('filePill').classList.remove('show');
+    document.getElementById('filePillName').textContent = '';
+    fileUploaded = false;
+    stagedDocumentId = null;
+    persistedFile = null;
 }
 
 // ── Send ────────────────────────────────────────────────────────────────────
@@ -578,67 +733,42 @@ async function sendMessage() {
 
     if (!text && !file) return;
 
+    // A file attached but not yet confirmed uploaded (still in flight, or
+    // errored) blocks sending — mirrors the disabled Send button, but
+    // checked here too since Enter-to-send bypasses that button.
+    if (file && !fileUploaded) return;
+
     // Switch to chat view
     hide('welcomeScreen');
     show('chatScreen');
     setNavActive(null);
 
-    // 1. Ensure we have a server-side session
+    // The session and any attached file are both already handled by the
+    // time we get here — ensureSession()/uploadStagedFile() ran as soon as
+    // the file was attached (see onFileSelected()), not just now on Send.
     if (!activeSessionId) {
         try {
-            const title = (text || file?.name || 'New Chat').slice(0, 48);
-            const res = await authedFetch('/api/sessions', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ title }),
-            });
-            if (!res.ok) throw new Error(await res.text());
-            const session = await res.json();
-            activeSessionId = session.id;
-            document.getElementById('chatHeaderTitle').textContent = session.title;
-            if (!currentUser) addGuestSession(session.id, session.title);
-            await loadSessions(); // refresh sidebar
+            await ensureSession(text);
         } catch (err) {
             appendBubble('❌ Could not create session: ' + err.message, 'ai');
             return;
         }
     }
 
-    // 2. Upload file to server if a new one is staged
-    if (file) {
-        setFilePillState('uploading');
-        const formData = new FormData();
-        formData.append('session_id', activeSessionId);
-        formData.append('file', file);
-        try {
-            const res = await authedFetch('/api/upload', { method: 'POST', body: formData });
-            if (!res.ok) {
-                const d = await res.json().catch(() => ({}));
-                throw new Error(d.error || res.statusText);
-            }
-            persistedFile = { name: file.name };
-            fileUploaded = true;
-            sessionDocs.push(file.name);
-            setFilePillState('uploaded');
-            updateDocPill();
-        } catch (err) {
-            setFilePillState('staged');
-            appendBubble('❌ Upload failed: ' + err.message, 'ai');
-            return;
-        }
-    }
-
-    // 3. Display user bubble and clear input
+    // Display user bubble and clear input
     const displayText = text || `+ ${persistedFile?.name || 'File'}`;
     appendBubble(displayText, 'user');
     input.value = '';
     autoResize(input);
-    clearFile();
+    // Non-destructive reset — the file (if any) was just legitimately sent
+    // as part of this message, unlike clicking "✕" which actively removes
+    // it and must undo the ingestion server-side too (see clearFile()).
+    resetFileInputUI();
 
-    // 4. If no message text (file-only send with no question), stop here
+    // If no message text (file-only send with no question), stop here
     if (!text) { scrollBottom(); return; }
 
-    // 5. Send chat request (streamed)
+    // Send chat request (streamed)
     const typingId = appendTyping();
     scrollBottom();
     document.getElementById('sendBtn').disabled = true;
