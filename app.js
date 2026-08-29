@@ -550,7 +550,10 @@ async function ensureSession(fallbackTitle) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title }),
     });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) {
+        const body = await res.text();
+        throw new Error(body || `Session creation failed (HTTP ${res.status})`);
+    }
     const session = await res.json();
     activeSessionId = session.id;
     document.getElementById('chatHeaderTitle').textContent = session.title;
@@ -619,7 +622,11 @@ async function uploadStagedFile(file) {
         const { error: uploadErr } = await supabaseClient.storage
             .from('session-uploads')
             .upload(storagePath, file, { contentType: file.type || 'application/octet-stream' });
-        if (uploadErr) throw new Error(uploadErr.message);
+        if (uploadErr) {
+            throw new Error(
+                uploadErr.message || JSON.stringify(uploadErr) || 'Storage upload failed'
+            );
+        }
         if (myToken !== fileUploadToken) return; // superseded mid-upload
 
         const res = await authedFetch('/api/upload/process', {
@@ -634,7 +641,7 @@ async function uploadStagedFile(file) {
         });
         if (!res.ok) {
             const d = await res.json().catch(() => ({}));
-            throw new Error(d.error || res.statusText);
+            throw new Error(d.error || res.statusText || `Processing failed (HTTP ${res.status})`);
         }
         const data = await res.json();
         if (myToken !== fileUploadToken) return; // superseded while processing
@@ -646,9 +653,13 @@ async function uploadStagedFile(file) {
         setFilePillState('uploaded');
         updateDocPill();
     } catch (err) {
+        // Logged in full regardless of whether this attempt is stale — if
+        // an upload is silently failing repeatedly, this is the only place
+        // that captures the real underlying error object for debugging.
+        console.error('File upload failed:', err);
         if (myToken === fileUploadToken) {
             setFilePillState('failed');
-            appendBubble('❌ Upload failed: ' + err.message, 'ai');
+            appendBubble('❌ Upload failed: ' + (err?.message || String(err) || 'Unknown error'), 'ai');
         }
     } finally {
         if (myToken === fileUploadToken) {
