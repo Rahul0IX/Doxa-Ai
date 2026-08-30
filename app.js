@@ -6,7 +6,7 @@ let stagedDocumentId = null; // document_id once the attached file finishes proc
 let fileUploadToken = 0;    // bumped on every new selection/removal so a stale in-flight upload can tell it's been superseded
 let sessionsCache = [];     // [{id, title, created_at}] — logged-in users only
 let sessionDocs = [];     // filenames of every doc uploaded in this session
-let currentUser = null;   // {id, email} when logged in, else null
+let currentUser = null;   // {id, email, firstName} when logged in, else null
 let supabaseClient = null;
 
 const GUEST_KEY = 'doxa_guest_sessions';
@@ -132,25 +132,55 @@ function renderMarkdown(text) {
 let authMode = 'signin';  // 'signin' | 'signup'
 let signupPending = false;     // true once signed up, waiting on email confirmation
 
+// Prefers real name data a provider actually gave us (e.g. Google OAuth
+// puts the real first name in user_metadata.given_name) over guessing from
+// the email — that's an actual name, not a heuristic. Only falls back to
+// parsing the email's local part (stripping trailing digits and taking the
+// part before any separator) when no such metadata exists, e.g. a plain
+// email+password signup where nothing but the email itself was ever given.
+function firstNameFromUser(supaUser) {
+    const meta = supaUser?.user_metadata || {};
+    const given = meta.given_name || (meta.full_name || meta.name || '').trim().split(/\s+/)[0];
+    if (given) return given;
+
+    const local = (supaUser?.email || '').split('@')[0];
+    const withoutTrailingDigits = local.replace(/[0-9]+$/, '');
+    const first = withoutTrailingDigits.split(/[._+-]/)[0] || withoutTrailingDigits || local;
+    return first ? first.charAt(0).toUpperCase() + first.slice(1) : 'there';
+}
+
+function buildCurrentUser(supaUser) {
+    if (!supaUser) return null;
+    return { id: supaUser.id, email: supaUser.email, firstName: firstNameFromUser(supaUser) };
+}
+
+function timeGreeting() {
+    const hour = new Date().getHours();
+    if (hour < 12) return 'Good morning';
+    if (hour < 18) return 'Good afternoon';
+    return 'Good evening';
+}
+
 function renderProfileSection() {
     const el = document.getElementById('profileSection');
     const welcomeTitle = document.getElementById('welcomeTitle');
+    const greeting = timeGreeting();
 
     if (currentUser) {
-        const initial = (currentUser.email || 'U')[0].toUpperCase();
+        const initial = (currentUser.firstName || currentUser.email || 'U')[0].toUpperCase();
         el.innerHTML = `
             <div class="profile-card" style="cursor:default">
                 <div class="avatar" id="profileAvatar">${initial}</div>
                 <div class="profile-info">
-                    <div class="profile-name">${escHtml(currentUser.email)}</div>
+                    <div class="profile-name" title="${escHtml(currentUser.email)}">${escHtml(currentUser.firstName)}</div>
                     <div class="profile-sub profile-link" onclick="logout()">Log out</div>
                 </div>
             </div>`;
-        if (welcomeTitle) welcomeTitle.textContent = `Let's jump in, ${currentUser.email.split('@')[0]}`;
+        if (welcomeTitle) welcomeTitle.textContent = `${greeting}, ${currentUser.firstName}`;
         return;
     }
 
-    if (welcomeTitle) welcomeTitle.textContent = "Let's jump in";
+    if (welcomeTitle) welcomeTitle.textContent = greeting;
 
     if (!supabaseClient) {
         el.innerHTML = `
@@ -250,7 +280,7 @@ async function submitEmailPassword() {
             if (error) throw error;
             if (data.session) {
                 // Email confirmation is off for this project — logged in immediately.
-                currentUser = { id: data.user.id, email: data.user.email };
+                currentUser = buildCurrentUser(data.user);
                 await claimGuestSessions();
                 closeAuthModal();
                 renderProfileSection();
@@ -262,7 +292,7 @@ async function submitEmailPassword() {
         } else {
             const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
             if (error) throw error;
-            currentUser = { id: data.user.id, email: data.user.email };
+            currentUser = buildCurrentUser(data.user);
             await claimGuestSessions();
             closeAuthModal();
             renderProfileSection();
@@ -314,10 +344,10 @@ async function initAuth() {
         supabaseClient = supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key);
 
         const { data: { session } } = await supabaseClient.auth.getSession();
-        currentUser = session?.user ? { id: session.user.id, email: session.user.email } : null;
+        currentUser = buildCurrentUser(session?.user);
 
         supabaseClient.auth.onAuthStateChange(async (_event, session) => {
-            currentUser = session?.user ? { id: session.user.id, email: session.user.email } : null;
+            currentUser = buildCurrentUser(session?.user);
             if (_event === 'SIGNED_IN' && currentUser) {
                 await claimGuestSessions();
             }
@@ -381,7 +411,6 @@ function buildHistoryItem(s) {
     item.className = 'history-item' + (s.id === activeSessionId ? ' active' : '');
     const safeTitle = escHtml(s.title);
     item.innerHTML = `
-        <span class="h-icon">💬</span>
         <span class="h-title" title="${safeTitle}">${safeTitle}</span>
         <span class="h-actions">
             <span class="h-action" data-action="rename" title="Rename">✎</span>
@@ -674,26 +703,21 @@ async function uploadStagedFile(file) {
 //   uploading — upload/ingest request in flight
 //   uploaded  — confirmed attached to the session, ready to send
 //   failed    — upload or processing errored; remove (✕) and retry
+// Drives the visible states of the attached-file pill so it's never
+// ambiguous whether a file has actually reached the server yet. No icon
+// glyph anymore — just the filename, with state conveyed by the pill's
+// color (see .file-pill-staged/-uploading/-uploaded/-failed in style.css)
+// plus a pulse animation specifically while uploading is in progress:
+//   staged    — picked locally, upload about to start
+//   uploading — upload/ingest request in flight (pill pulses)
+//   uploaded  — confirmed attached to the session, ready to send
+//   failed    — upload or processing errored; remove (✕) and retry
 function setFilePillState(state) {
     const pill = document.getElementById('filePill');
-    const icon = document.getElementById('filePillIcon');
     const remove = document.getElementById('filePillRemove');
     pill.classList.remove('file-pill-staged', 'file-pill-uploading', 'file-pill-uploaded', 'file-pill-failed');
     pill.classList.add(`file-pill-${state}`);
-    if (state === 'staged') {
-        icon.textContent = '📎';
-        remove.style.display = '';
-    } else if (state === 'uploading') {
-        icon.textContent = '';
-        icon.innerHTML = '<span class="file-pill-spinner"></span>';
-        remove.style.display = 'none';
-    } else if (state === 'uploaded') {
-        icon.textContent = '✓';
-        remove.style.display = '';
-    } else if (state === 'failed') {
-        icon.textContent = '⚠';
-        remove.style.display = '';
-    }
+    remove.style.display = state === 'uploading' ? 'none' : '';
 }
 
 // User actively removing a staged/uploaded/failed file via "✕". Unlike

@@ -38,7 +38,7 @@
 
             <!-- Nav -->
             <div class="nav-item active" id="navNewChat" onclick="goHome()" title="New chat">
-                <span class="nav-icon">✏️</span><span class="nav-label">New chat</span>
+                <span class="nav-icon">+</span><span class="nav-label">New chat</span>
             </div>
             <div class="nav-item nav-item-collapsed-only" onclick="expandAndFocusSearch()" title="Search chats">
                 <span class="nav-icon">
@@ -84,7 +84,7 @@
 
             <!-- Welcome screen -->
             <div class="welcome-screen" id="welcomeScreen">
-                <h1 class="welcome-title" id="welcomeTitle">Let's jump in, Rahul</h1>
+                <h1 class="welcome-title" id="welcomeTitle">Good day</h1>
             </div>
 
             <!-- Chat screen -->
@@ -103,7 +103,7 @@
             <div class="input-wrapper">
                 <div class="input-bar">
                     <!-- attach -->
-                    <button class="attach-btn" title="Attach file" onclick="triggerFileInput()">📎</button>
+                    <button class="attach-btn" title="Attach file" onclick="triggerFileInput()">+</button>
                     <input type="file" id="fileInput"
                         accept=".pdf,.docx,.xlsx,.xlsm,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.gif"
                         onchange="onFileSelected()" />
@@ -111,7 +111,6 @@
                     <div style="flex:1; display:flex; flex-direction:column; gap:6px;">
                         <!-- file pill -->
                         <div class="file-pill" id="filePill">
-                            <span class="file-pill-icon" id="filePillIcon">📎</span>
                             <span id="filePillName"></span>
                             <span class="remove-file" id="filePillRemove" onclick="clearFile()">✕</span>
                         </div>
