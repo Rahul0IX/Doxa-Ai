@@ -8,7 +8,7 @@ retrieval quality for asymmetric search (short query -> long chunk).
 # 404 as of this fix. gemini-embedding-001 is the replacement. It defaults
 # to 3072-dim output, so we explicitly truncate to 768 (via its native
 # Matryoshka support) to match the existing "vector(768)" column in
-# schema.SQL without requiring a DB migration.
+# schema.sql without requiring a DB migration.
 EMBED_MODEL = "gemini-embedding-001"
 EMBED_DIMENSIONS = 768
 

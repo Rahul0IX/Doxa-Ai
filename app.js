@@ -566,14 +566,14 @@ function triggerFileInput() {
 // uploadStagedFile() below) rather than through this Flask backend —
 // that's what lets us support real documents past Vercel's 4.5 MB
 // function-body limit. This ceiling instead mirrors the Storage bucket's
-// own file_size_limit (see schema.SQL); it's checked here too so an
+// own file_size_limit (see schema.sql); it's checked here too so an
 // oversized file is rejected immediately at file-select time.
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 // Creates the session up front if one doesn't exist yet. Needed as soon as
 // a file is attached — not just once Send is clicked — since uploads are
 // namespaced under "<session_id>/..." (see the storage RLS policy in
-// schema.SQL). sendMessage() also calls this for the plain-text, no-file
+// schema.sql). sendMessage() also calls this for the plain-text, no-file
 // case, where it's a no-op if a file already created the session.
 async function ensureSession(fallbackTitle) {
     if (activeSessionId) return activeSessionId;

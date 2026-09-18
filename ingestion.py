@@ -110,7 +110,31 @@ def extract_pptx(file_bytes):
     return pages
 
 
-def extract_txt(file_bytes):
+def _looks_like_text(file_bytes, sample=4096):
+    """
+    Cheap binary sniff for the text path, which has no magic signature to
+    check against. A NUL byte never appears in valid UTF-8/UTF-16-decoded
+    text, and a high proportion of undecodable bytes means we're about to
+    "succeed" at turning binary junk into garbled mojibake — and then spend
+    a real embedding call on it. Either is a clear no.
+    """
+    head = file_bytes[:sample]
+    if b"\x00" in head:
+        return False
+    decoded = head.decode("utf-8", errors="replace")
+    if not decoded:
+        return False
+    replacement_ratio = decoded.count("\ufffd") / len(decoded)
+    return replacement_ratio < 0.10
+
+
+def extract_txt(file_bytes, label="text"):
+    if file_bytes and not _looks_like_text(file_bytes):
+        raise UnreadableFile(
+            f"This doesn't look like a readable {label} file — its content "
+            f"appears to be binary. It may be corrupted, renamed, or a file "
+            f"type this app doesn't support."
+        )
     text = file_bytes.decode("utf-8", errors="ignore")
     return [{"content": text, "page_number": None}] if text.strip() else []
 
@@ -148,12 +172,16 @@ def extract_text(client, filename, mime_type, file_bytes):
         _check_signature("pptx", file_bytes)
         return extract_pptx(file_bytes)
     if ext in ("txt", "md", "csv"):
-        return extract_txt(file_bytes)
+        return extract_txt(file_bytes, label=f".{ext}")
     if ext in ("png", "jpg", "jpeg", "webp", "gif") or (
         mime_type and mime_type.startswith("image/")
     ):
         _check_signature(ext, file_bytes)
         return extract_image(client, file_bytes, mime_type or f"image/{ext}")
 
-    # Unknown extension — try as plain text before giving up.
+    # Unknown extension — try as plain text before giving up, but only if
+    # the bytes actually look like text. This is the one path with no magic
+    # signature to check, so without the sniff in extract_txt() it would
+    # happily decode an arbitrary binary into mojibake and embed it, which
+    # is exactly what UnreadableFile exists to prevent.
     return extract_txt(file_bytes)
