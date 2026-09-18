@@ -12,12 +12,21 @@ anyway, without ever waiting as long as Google itself said was needed.
 This parses that suggested delay and uses it directly when present,
 capped so a single wait can't consume the entire request's time budget
 (Vercel's maxDuration is 60s — see vercel.json).
+
+The 429 body also names *which* quota was hit via a quotaId, e.g.
+"...PerMinutePerUserPerProjectPerModel-FreeTier" vs one containing "PerDay".
+That distinction matters: a per-minute quota is worth waiting out, but a
+per-day quota won't recover no matter how long this function waits —
+retrying it anyway just spends more of an already-exhausted daily
+allowance on requests guaranteed to fail. So a day-scoped quota error is
+treated as non-retryable here and raised immediately.
 """
 import re
 import time
 
 RETRYABLE_MARKERS = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED")
 _RETRY_DELAY_RE = re.compile(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s")
+_QUOTA_ID_RE = re.compile(r"quotaId['\"]?\s*[:=]\s*['\"]?([A-Za-z0-9_-]+)")
 MAX_SUGGESTED_DELAY = 20  # seconds — cap even if Google suggests longer
 
 
@@ -28,6 +37,13 @@ def _suggested_delay(err):
     return min(float(match.group(1)), MAX_SUGGESTED_DELAY)
 
 
+def is_daily_quota_error(err):
+    """True if a 429's quotaId names a per-day (not per-minute) limit —
+    see the module docstring for why this changes retry behavior."""
+    match = _QUOTA_ID_RE.search(str(err))
+    return bool(match and "PerDay" in match.group(1))
+
+
 def call_with_retry(fn, max_retries=3, base_delay=1):
     last_err = None
     for attempt in range(max_retries + 1):
@@ -35,7 +51,11 @@ def call_with_retry(fn, max_retries=3, base_delay=1):
             return fn()
         except Exception as e:
             last_err = e
-            if attempt == max_retries or not any(m in str(e) for m in RETRYABLE_MARKERS):
+            if (
+                attempt == max_retries
+                or not any(m in str(e) for m in RETRYABLE_MARKERS)
+                or is_daily_quota_error(e)
+            ):
                 raise
             delay = _suggested_delay(e)
             time.sleep(delay if delay is not None else base_delay * (2 ** attempt))
@@ -65,7 +85,11 @@ def start_stream_with_retry(make_iterator, max_retries=3, base_delay=1):
             return it, first
         except Exception as e:
             last_err = e
-            if attempt == max_retries or not any(m in str(e) for m in RETRYABLE_MARKERS):
+            if (
+                attempt == max_retries
+                or not any(m in str(e) for m in RETRYABLE_MARKERS)
+                or is_daily_quota_error(e)
+            ):
                 raise
             delay = _suggested_delay(e)
             time.sleep(delay if delay is not None else base_delay * (2 ** attempt))

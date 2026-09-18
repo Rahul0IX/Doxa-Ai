@@ -18,7 +18,7 @@ import db
 from ingestion import extract_text, UnreadableFile
 from chunking import chunk_pages
 from embeddings import embed_texts, embed_query
-from retry import call_with_retry, start_stream_with_retry
+from retry import call_with_retry, start_stream_with_retry, is_daily_quota_error
 from ratelimit import is_rate_limited, client_key
 
 app = Flask(__name__)
@@ -68,6 +68,33 @@ def handle_error(e):
         return jsonify({"error": e.description}), e.code
     traceback.print_exc()
     return jsonify({"error": str(e) or e.__class__.__name__}), 500
+
+
+def _quota_error_response(e, context):
+    """
+    Builds a clean, *accurate* message for a Gemini 429. Accuracy matters
+    here specifically: telling someone to "wait a minute" when it's really
+    a daily quota (won't recover until midnight Pacific) is worse than
+    saying nothing — it sends them straight back to retry and burn more of
+    an already-exhausted allowance. See is_daily_quota_error() in retry.py.
+    """
+    print(f"Gemini quota exhausted during {context}: {e}")
+    if is_daily_quota_error(e):
+        message = (
+            "This project's daily Gemini API quota has been used up. It resets "
+            "at midnight Pacific Time — or, to avoid this going forward, the "
+            "project's Gemini API key can have billing enabled for much higher "
+            "limits."
+        )
+    else:
+        message = (
+            "The Gemini API's rate limit was hit (the free tier allows a "
+            "limited number of requests per minute). Please wait about a "
+            "minute and try again — or, if this keeps happening, the "
+            "project's Gemini API key may need billing enabled for higher "
+            "limits."
+        )
+    return jsonify({"error": message}), 429
 
 
 # ── Gemini client — created once at module level, not per-request ────────────
@@ -397,22 +424,11 @@ def upload_process():
         return jsonify({"error": str(e)}), 422
     except Exception as e:
         if "RESOURCE_EXHAUSTED" in str(e) or "429" in str(e):
-            # str(e) here is the raw Gemini API error — a wall of nested
-            # JSON (quota metric names, retry links, etc.) that's genuinely
-            # unreadable in a chat bubble. The full detail still goes to
-            # the server logs (print below) for anyone actually debugging
-            # this; the user gets a plain explanation of what happened and
-            # what to do about it instead.
-            print(f"Gemini quota exhausted during upload processing: {e}")
-            return jsonify({
-                "error": "The Gemini API's rate limit was hit while processing this "
-                         "file (the free tier allows a limited number of requests per "
-                         "minute). This can happen with larger documents, or after "
-                         "several upload attempts in quick succession. Please wait "
-                         "about a minute and try again — or, if this keeps happening, "
-                         "the project's Gemini API key may need billing enabled for "
-                         "higher limits."
-            }), 429
+            # Raw Gemini 429 bodies are a wall of nested JSON that is
+            # unreadable in a chat bubble. _quota_error_response gives a
+            # plain, accurate (per-minute vs per-day) explanation; full
+            # detail still goes to the server logs.
+            return _quota_error_response(e, "upload processing")
         return jsonify({"error": str(e)}), 500
     finally:
         # The raw file only ever existed to get processed into chunks —
@@ -523,18 +539,11 @@ def chat():
 
     except Exception as e:
         if "RESOURCE_EXHAUSTED" in str(e) or "429" in str(e):
-            # See the matching comment in upload_process() — same reasoning,
-            # same fix: Gemini's raw 429 body is unreadable in a chat
-            # bubble, so give a plain explanation instead. Full detail
-            # still goes to the server logs for debugging.
-            print(f"Gemini quota exhausted during chat: {e}")
-            return jsonify({
-                "error": "The Gemini API's rate limit was hit (the free tier allows "
-                         "a limited number of requests per minute). Please wait about "
-                         "a minute and try again — or, if this keeps happening, the "
-                         "project's Gemini API key may need billing enabled for "
-                         "higher limits."
-            }), 429
+            # Raw Gemini 429 bodies are a wall of nested JSON that is
+            # unreadable in a chat bubble. _quota_error_response gives a
+            # plain, accurate (per-minute vs per-day) explanation; full
+            # detail still goes to the server logs.
+            return _quota_error_response(e, "chat")
         return jsonify({"error": str(e)}), 500
 
     def event_stream():

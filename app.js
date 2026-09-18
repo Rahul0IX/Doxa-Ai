@@ -366,9 +366,13 @@ async function loadSessions() {
     if (currentUser) {
         try {
             const res = await authedFetch('/api/sessions');
-            if (!res.ok) throw new Error('Failed to load sessions');
+            if (!res.ok) throw new Error(`Failed to load sessions (HTTP ${res.status})`);
             sessionsCache = await res.json();
-        } catch {
+        } catch (err) {
+            // Logged, not swallowed — an empty sidebar for a logged-in user
+            // should never again be a silent, untraceable failure (this is
+            // exactly how the original "chats missing from recents" bug hid).
+            console.error('Failed to load sessions:', err);
             sessionsCache = [];
         }
     } else {
